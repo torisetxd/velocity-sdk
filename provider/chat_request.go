@@ -13,6 +13,7 @@ type OpenAIChatCompletionsRequest struct {
 	ToolChoice    string           `json:"tool_choice,omitempty"`
 	Stream        bool             `json:"stream,omitempty"`
 	StreamOptions StreamOptions    `json:"stream_options,omitempty"`
+	Metadata      map[string]any   `json:"metadata,omitempty"`
 }
 
 type OpenAIRequestOptions struct {
@@ -22,6 +23,7 @@ type OpenAIRequestOptions struct {
 	MessageTransform        func([]map[string]any) []map[string]any
 	ProviderExtraBody       map[string]any
 	RequestExtraBody        map[string]any
+	BodyMetadata            map[string]any
 	ReasoningField          string
 	ReasoningPersistence    ReasoningPersistence
 	ToolResultImagesAsUser  bool
@@ -46,6 +48,7 @@ func BuildOpenAIChatBody(req ChatRequest, opts OpenAIRequestOptions) ([]byte, er
 		ToolChoice:    strings.TrimSpace(req.ToolChoice),
 		Stream:        req.Stream || opts.ForceStream,
 		StreamOptions: StreamOptions{IncludeUsage: opts.IncludeUsage},
+		Metadata:      opts.BodyMetadata,
 	}
 
 	b, err := json.Marshal(payload)

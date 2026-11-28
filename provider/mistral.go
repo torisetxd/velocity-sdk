@@ -6,6 +6,10 @@ import "context"
 // both MISTRAL_API_KEY and Mistral Vibe sign-in keys authenticate.
 const DefaultMistralChatURL = "https://api.mistral.ai/v1/chat/completions"
 
+// mistralCallSource labels La Plateforme requests with the client that issued
+// them, so usage is attributed to the coding agent rather than a generic key.
+const mistralCallSource = "vibe_code"
+
 // mistralFallbackModels covers a sign-in whose /v1/models request fails before
 // models can be fetched.
 var mistralFallbackModels = []ModelInfo{
@@ -41,6 +45,7 @@ func (p *mistralProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 		IncludeUsage:         true,
 		ProviderExtraBody:    base.extraBody,
 		RequestExtraBody:     req.ExtraBody,
+		BodyMetadata:         map[string]any{"call_source": mistralCallSource},
 		ReasoningPersistence: ReasoningPersistence{assistantContent: mistralAssistantContent},
 	})
 	if err != nil {
