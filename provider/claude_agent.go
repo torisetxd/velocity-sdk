@@ -162,6 +162,7 @@ func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *claudeAgentToo
 	if effort := claudeAgentEffort(req.ExtraBody); effort != "" {
 		args = append(args, "--effort", effort)
 	}
+	args = append(args, "--thinking-display", claudeAgentThinkingDisplay(req.ExtraBody))
 
 	systemFile := ""
 	if strings.TrimSpace(systemPrompt) != "" {
@@ -200,6 +201,17 @@ func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *claudeAgentToo
 func claudeAgentEffort(extraBody map[string]any) string {
 	effort, _ := extraBody["effort"].(string)
 	return strings.TrimSpace(effort)
+}
+
+// claudeAgentThinkingDisplay picks how Claude Code returns thinking. Without it
+// the API sends signed thinking blocks with no text, so there is nothing to
+// show; "summarized" asks for a short readable summary. A host can override it
+// with thinking_display in the request body.
+func claudeAgentThinkingDisplay(extraBody map[string]any) string {
+	if display, _ := extraBody["thinking_display"].(string); strings.TrimSpace(display) != "" {
+		return strings.TrimSpace(display)
+	}
+	return "summarized"
 }
 
 // claudeAgentEnv drops the variables Claude Code uses to detect that it is
