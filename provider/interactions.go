@@ -27,6 +27,15 @@ const (
 	InteractionsIDMetaKey = "interactions_id"
 )
 
+// PerUserQuotaModels is the fixed model list of the Google AI Ultra plan; the
+// plan exposes no model listing endpoint.
+var PerUserQuotaModels = []ModelInfo{
+	{ID: "gemini-4-hydrogen", Name: "Gemini 4 Hydrogen", ContextLength: 1048576},
+	{ID: "gemini-4-neon", Name: "Gemini 4 Neon", ContextLength: 1048576},
+	{ID: "gemini-4-carbon", Name: "Gemini 4 Carbon", ContextLength: 1048576},
+	{ID: "gemini-3.5-flash-lite", Name: "Gemini 3.5 Flash-Lite", ContextLength: 1048576},
+}
+
 var interactionsFallbackModels = []ModelInfo{
 	{ID: "gemini-4-argon", Name: "Gemini 4 Argon", ContextLength: 1048576},
 	{ID: "gemini-3.8-flash", Name: "Gemini 3.8 Flash", ContextLength: 1048576},
@@ -46,17 +55,26 @@ type InteractionsConfig struct {
 	Location    string
 	ExtraBody   map[string]any
 	TokenSource TokenSource
+	// PerUserQuota targets the Google AI Ultra plan endpoint
+	// (interactions:createPerUserQuota) on the Gemini Developer API host. It
+	// authenticates with the TokenSource's OAuth bearer token and runs every
+	// interaction stateless (store=false).
+	PerUserQuota bool
+	// UserAgent identifies the app to Google, as "<app>/<version>".
+	UserAgent string
 }
 
 type interactionsProvider struct {
-	httpClient  *http.Client
-	baseURL     string
-	createURL   string
-	itemBase    string
-	vertex      bool
-	apiKey      string
-	tokenSource TokenSource
-	extraBody   map[string]any
+	httpClient   *http.Client
+	baseURL      string
+	createURL    string
+	itemBase     string
+	vertex       bool
+	perUserQuota bool
+	userAgent    string
+	apiKey       string
+	tokenSource  TokenSource
+	extraBody    map[string]any
 }
 
 func NewInteractionsProvider(cfg InteractionsConfig) *interactionsProvider {
@@ -78,6 +96,12 @@ func NewInteractionsProvider(cfg InteractionsConfig) *interactionsProvider {
 		p.baseURL = base
 		p.createURL = base + "/interactions"
 		p.itemBase = p.createURL
+		if cfg.PerUserQuota {
+			p.perUserQuota = true
+			p.userAgent = strings.TrimSpace(cfg.UserAgent)
+			p.createURL = base + "/interactions:createPerUserQuota"
+			p.extraBody = MergeMaps(p.extraBody, map[string]any{"store": false, "background": false})
+		}
 		return p
 	}
 
@@ -124,7 +148,7 @@ func (p *interactionsProvider) setAuth(ctx context.Context, req *http.Request) e
 	if token == "" {
 		return nil
 	}
-	if p.vertex {
+	if p.vertex || p.perUserQuota {
 		req.Header.Set("Authorization", "Bearer "+token)
 	} else {
 		req.Header.Set("x-goog-api-key", token)
@@ -259,6 +283,9 @@ func (s *interactionsStream) open(method, target string, body []byte) error {
 		return err
 	}
 	httpReq.Header.Set("Accept", "text/event-stream")
+	if s.p.userAgent != "" {
+		httpReq.Header.Set("User-Agent", s.p.userAgent)
+	}
 	if body != nil {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
@@ -290,7 +317,7 @@ func (s *interactionsStream) open(method, target string, body []byte) error {
 		defer cancel()
 		defer resp.Body.Close()
 		rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		return classifyInteractionsHTTPError(resp, body, rawBody)
+		return classifyInteractionsHTTPError(resp, body, rawBody, s.p.perUserQuota)
 	}
 
 	idle := interactionsIdleTimeout
@@ -301,8 +328,13 @@ func (s *interactionsStream) open(method, target string, body []byte) error {
 	return nil
 }
 
-func classifyInteractionsHTTPError(resp *http.Response, requestBody, rawBody []byte) error {
+func classifyInteractionsHTTPError(resp *http.Response, requestBody, rawBody []byte, perUserQuota bool) error {
 	message := strings.TrimSpace(string(rawBody))
+	if perUserQuota {
+		if err := classifyPerUserQuotaError(resp, message); err != nil {
+			return err
+		}
+	}
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		retryAfter := 0
@@ -331,6 +363,9 @@ func (p *interactionsProvider) getJSON(ctx context.Context, target string, out a
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	if p.userAgent != "" {
+		req.Header.Set("User-Agent", p.userAgent)
+	}
 	if err := p.setAuth(ctx, req); err != nil {
 		return err
 	}
@@ -344,7 +379,7 @@ func (p *interactionsProvider) getJSON(ctx context.Context, target string, out a
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return classifyInteractionsHTTPError(resp, nil, raw)
+		return classifyInteractionsHTTPError(resp, nil, raw, p.perUserQuota)
 	}
 	return json.Unmarshal(raw, out)
 }
@@ -352,6 +387,9 @@ func (p *interactionsProvider) getJSON(ctx context.Context, target string, out a
 func (p *interactionsProvider) FetchModels(ctx context.Context) ([]ModelInfo, error) {
 	var models []ModelInfo
 	var err error
+	if p.perUserQuota {
+		return copyModelInfos(PerUserQuotaModels), nil
+	}
 	if p.vertex {
 		models, err = p.fetchVertexModels(ctx)
 	} else {
