@@ -55,6 +55,7 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 			return nil, fmt.Errorf("claude agent: prompt is empty")
 		}
 		systemPrompt, prompt = system, tail
+		recorded := tail
 		var err error
 		transcript, err = openClaudeTranscript(path, prior)
 		if err != nil {
@@ -64,10 +65,13 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 			if err := transcript.seed(prior); err != nil {
 				return nil, err
 			}
+			// Nothing is resumed, so the earlier turns have to travel with the prompt.
+			_, prompt = claudeAgentPrompt(req.Messages)
+			recorded = tail
 		}
 		// The prompt itself never comes back on the stream, so record it here and
 		// let the run append the assistant side.
-		if err := transcript.appendPrompt(prompt); err != nil {
+		if err := transcript.appendPrompt(recorded); err != nil {
 			return nil, err
 		}
 	}
@@ -238,12 +242,34 @@ func claudeAgentSplit(messages []ChatMessage) (string, []ChatMessage, string) {
 		}
 	}
 
+	turns = claudeAgentCoalesce(turns)
 	prior, tail := turns, ""
 	if count := len(turns); count > 0 && strings.EqualFold(strings.TrimSpace(turns[count-1].Role), "user") {
 		tail = strings.TrimSpace(claudeAgentContent(turns[count-1].Content))
 		prior = turns[:count-1]
 	}
 	return strings.Join(system, "\n\n"), prior, tail
+}
+
+// claudeAgentCoalesce merges adjacent turns of the same role into one, since a
+// host may queue runtime notices right behind the user's message and only the
+// last user turn would otherwise be treated as the prompt.
+func claudeAgentCoalesce(turns []ChatMessage) []ChatMessage {
+	out := make([]ChatMessage, 0, len(turns))
+	for _, turn := range turns {
+		role := strings.ToLower(strings.TrimSpace(turn.Role))
+		text := strings.TrimSpace(claudeAgentContent(turn.Content))
+		if text == "" {
+			continue
+		}
+		if count := len(out); count > 0 && strings.ToLower(strings.TrimSpace(out[count-1].Role)) == role && (role == "user" || role == "assistant") {
+			out[count-1].Content = strings.TrimSpace(claudeAgentContent(out[count-1].Content)) + "\n\n" + text
+			continue
+		}
+		turn.Content = text
+		out = append(out, turn)
+	}
+	return out
 }
 
 // claudeAgentPrompt renders the whole conversation as one print-mode prompt for
