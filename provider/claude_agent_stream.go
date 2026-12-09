@@ -158,6 +158,9 @@ func (d *claudeAgentDecoder) record(envelope claudeAgentEnvelope) {
 	if transcript.seen(envelope.UUID) {
 		return
 	}
+	if err := transcript.commitPrompt(); err != nil {
+		return
+	}
 	line, err := transcript.append(envelope.Type, envelope.Message, envelope.UUID, envelope.Timestamp)
 	if err != nil {
 		return

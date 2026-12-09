@@ -65,6 +65,8 @@ type claudeTranscript struct {
 	version  string
 	resumed  bool
 	dirty    bool
+
+	pendingPrompt string
 }
 
 // openClaudeTranscript reads any existing transcript, drops duplicate records
@@ -188,9 +190,19 @@ func readClaudeTranscriptMeta(path string) (claudeTranscriptMeta, error) {
 	return meta, nil
 }
 
-// appendPrompt records the user turn being answered by this run.
+// appendPrompt notes the user turn being answered by this run. It is written
+// only once the run starts replying: Claude Code reads the transcript when it
+// resumes, and a trailing user record with no reply makes it insert a
+// "No response requested." turn and then ask the same prompt again.
 func (t *claudeTranscript) appendPrompt(prompt string) error {
-	prompt = strings.TrimSpace(prompt)
+	t.pendingPrompt = strings.TrimSpace(prompt)
+	return nil
+}
+
+// commitPrompt writes the noted prompt, if any, ahead of the run's own records.
+func (t *claudeTranscript) commitPrompt() error {
+	prompt := t.pendingPrompt
+	t.pendingPrompt = ""
 	if prompt == "" {
 		return nil
 	}
@@ -300,6 +312,9 @@ func (t *claudeTranscript) seen(id string) bool {
 // flush rewrites the transcript from the records it holds and records the
 // history fingerprint the next run will resume against.
 func (t *claudeTranscript) flush() error {
+	if err := t.commitPrompt(); err != nil {
+		return err
+	}
 	if t.dirty {
 		var builder strings.Builder
 		for _, record := range t.records {
