@@ -139,10 +139,6 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 	return stream, nil
 }
 
-// claudeAgentNotice follows the identity line Claude Code puts ahead of every
-// system prompt, so the model knows what it is actually running inside.
-const claudeAgentNotice = "Note: you are running inside Velocity, a coding agent. Claude Code's Agent SDK is only the transport that drives you here; the instructions below are Velocity's, and you are Velocity, not the Claude Code CLI."
-
 // claudeAgentArgs builds the print-mode invocation. Built-in Claude Code tools,
 // settings, hooks and foreign MCP servers are all switched off, so the only
 // tools the model can reach are the host's, served over the local MCP bridge.
@@ -169,7 +165,6 @@ func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *claudeAgentToo
 
 	systemFile := ""
 	if strings.TrimSpace(systemPrompt) != "" {
-		systemPrompt = claudeAgentNotice + "\n\n" + systemPrompt
 		dir, err := os.MkdirTemp("", "velocity-claude-")
 		if err != nil {
 			return nil, "", fmt.Errorf("claude agent: %w", err)
