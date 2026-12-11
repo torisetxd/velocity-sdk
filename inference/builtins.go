@@ -26,6 +26,7 @@ const (
 	TypeGemini           = "gemini"
 	TypeVertex           = "vertex"
 	TypeClaudeAgent      = "claude-agent"
+	TypeACP              = "acp"
 	TypeAnthropic        = "anthropic"
 
 	DefaultOpenAICompatibleURL = "http://localhost:8787/chat/completions"
@@ -263,6 +264,9 @@ func registerBuiltins(registry *Registry) {
 	mustRegister(registry, TypeClaudeAgent, func(config Config) (Client, error) {
 		return provider.NewClaudeAgentProvider(provider.ClaudeAgentOptions{Command: config.Command}), nil
 	}, "claude")
+	mustRegister(registry, TypeACP, func(config Config) (Client, error) {
+		return provider.NewACPProvider(provider.ACPOptions{Command: config.Command}), nil
+	}, "agy-acp", "agy")
 }
 
 func mustRegister(registry *Registry, providerType string, factory Factory, aliases ...string) {

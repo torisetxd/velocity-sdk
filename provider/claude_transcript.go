@@ -235,7 +235,7 @@ func (t *claudeTranscript) seed(prior []ChatMessage) error {
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		text := strings.TrimSpace(claudeAgentContent(message.Content))
+		text := strings.TrimSpace(messageText(message.Content))
 		if text == "" {
 			continue
 		}
@@ -360,7 +360,7 @@ func claudeMessagesDigest(messages []ChatMessage) string {
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		text := claudeDigestText(claudeAgentContent(message.Content))
+		text := claudeDigestText(messageText(message.Content))
 		if text == "" {
 			continue
 		}
@@ -396,7 +396,7 @@ func claudeTranscriptText(raw json.RawMessage) string {
 	content := decodeClaudeContent(raw)
 	blocks, ok := content.([]any)
 	if !ok {
-		return claudeDigestText(claudeAgentContent(content))
+		return claudeDigestText(messageText(content))
 	}
 	parts := make([]string, 0, len(blocks))
 	for _, block := range blocks {

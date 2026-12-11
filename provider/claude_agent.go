@@ -46,11 +46,11 @@ func (p *claudeAgentProvider) Capabilities() Capabilities {
 }
 
 func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (ChatStream, error) {
-	systemPrompt, prompt := claudeAgentPrompt(req.Messages)
+	systemPrompt, prompt := conversationPrompt(req.Messages)
 
 	var transcript *claudeTranscript
 	if path := claudeTranscriptFromContext(ctx); path != "" {
-		system, prior, tail := claudeAgentSplit(req.Messages)
+		system, prior, tail := splitConversation(req.Messages)
 		if strings.TrimSpace(tail) == "" {
 			return nil, fmt.Errorf("claude agent: prompt is empty")
 		}
@@ -66,7 +66,7 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 				return nil, err
 			}
 			// Nothing is resumed, so the earlier turns have to travel with the prompt.
-			_, prompt = claudeAgentPrompt(req.Messages)
+			_, prompt = conversationPrompt(req.Messages)
 			recorded = tail
 		}
 		// The prompt itself never comes back on the stream, so record it here and
@@ -89,7 +89,7 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 	stream := &claudeAgentStream{events: make(chan StreamEvent, 64), cancel: cancel, transcript: transcript}
 
 	if len(definitions) > 0 && bridge.Execute != nil {
-		tools, err := startClaudeAgentTools(runCtx, definitions, bridge.Execute)
+		tools, err := startHostToolBridge(runCtx, definitions, bridge.Execute)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -110,7 +110,7 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 		stream.Close()
 		return nil, err
 	}
-	cmd.Env = claudeAgentEnv()
+	cmd.Env = hostedAgentEnv()
 	stderr := &boundedWriter{limit: 8 << 10}
 	cmd.Stderr = stderr
 	stream.stderr = stderr
@@ -142,7 +142,7 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 // claudeAgentArgs builds the print-mode invocation. Built-in Claude Code tools,
 // settings, hooks and foreign MCP servers are all switched off, so the only
 // tools the model can reach are the host's, served over the local MCP bridge.
-func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *claudeAgentTools, definitions []ToolDef, transcript *claudeTranscript) ([]string, string, error) {
+func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *hostToolBridge, definitions []ToolDef, transcript *claudeTranscript) ([]string, string, error) {
 	args := []string{
 		"--print",
 		"--output-format", "stream-json",
@@ -214,9 +214,9 @@ func claudeAgentThinkingDisplay(extraBody map[string]any) string {
 	return "summarized"
 }
 
-// claudeAgentEnv drops the variables Claude Code uses to detect that it is
-// already running inside another Claude Code session.
-func claudeAgentEnv() []string {
+// hostedAgentEnv drops the variables a hosted agent CLI uses to detect that it
+// is already running inside another session of itself.
+func hostedAgentEnv() []string {
 	blocked := map[string]bool{
 		"CLAUDECODE":               true,
 		"CLAUDE_CODE_ENTRYPOINT":   true,
@@ -236,17 +236,17 @@ func claudeAgentEnv() []string {
 	return out
 }
 
-// claudeAgentSplit separates the system prompt, every turn before the trailing
-// user message, and that trailing message. Without a stored Claude Code session
-// the earlier turns are replayed as text; with one they are already on disk.
-func claudeAgentSplit(messages []ChatMessage) (string, []ChatMessage, string) {
+// splitConversation separates the system prompt, every turn before the trailing
+// user message, and that trailing message. Providers that keep a session on disk
+// resume from it; the rest replay the earlier turns as text.
+func splitConversation(messages []ChatMessage) (string, []ChatMessage, string) {
 	system := make([]string, 0, 1)
 	turns := make([]ChatMessage, 0, len(messages))
 	for _, message := range messages {
 		role := strings.ToLower(strings.TrimSpace(message.Role))
 		switch role {
 		case "system", "developer":
-			if text := strings.TrimSpace(claudeAgentContent(message.Content)); text != "" {
+			if text := strings.TrimSpace(messageText(message.Content)); text != "" {
 				system = append(system, text)
 			}
 		default:
@@ -254,28 +254,28 @@ func claudeAgentSplit(messages []ChatMessage) (string, []ChatMessage, string) {
 		}
 	}
 
-	turns = claudeAgentCoalesce(turns)
+	turns = coalesceTurns(turns)
 	prior, tail := turns, ""
 	if count := len(turns); count > 0 && strings.EqualFold(strings.TrimSpace(turns[count-1].Role), "user") {
-		tail = strings.TrimSpace(claudeAgentContent(turns[count-1].Content))
+		tail = strings.TrimSpace(messageText(turns[count-1].Content))
 		prior = turns[:count-1]
 	}
 	return strings.Join(system, "\n\n"), prior, tail
 }
 
-// claudeAgentCoalesce merges adjacent turns of the same role into one, since a
+// coalesceTurns merges adjacent turns of the same role into one, since a
 // host may queue runtime notices right behind the user's message and only the
 // last user turn would otherwise be treated as the prompt.
-func claudeAgentCoalesce(turns []ChatMessage) []ChatMessage {
+func coalesceTurns(turns []ChatMessage) []ChatMessage {
 	out := make([]ChatMessage, 0, len(turns))
 	for _, turn := range turns {
 		role := strings.ToLower(strings.TrimSpace(turn.Role))
-		text := strings.TrimSpace(claudeAgentContent(turn.Content))
+		text := strings.TrimSpace(messageText(turn.Content))
 		if text == "" {
 			continue
 		}
 		if count := len(out); count > 0 && strings.ToLower(strings.TrimSpace(out[count-1].Role)) == role && (role == "user" || role == "assistant") {
-			out[count-1].Content = strings.TrimSpace(claudeAgentContent(out[count-1].Content)) + "\n\n" + text
+			out[count-1].Content = strings.TrimSpace(messageText(out[count-1].Content)) + "\n\n" + text
 			continue
 		}
 		turn.Content = text
@@ -284,15 +284,15 @@ func claudeAgentCoalesce(turns []ChatMessage) []ChatMessage {
 	return out
 }
 
-// claudeAgentPrompt renders the whole conversation as one print-mode prompt for
-// runs that keep no Claude Code session on disk.
-func claudeAgentPrompt(messages []ChatMessage) (string, string) {
-	system, prior, tail := claudeAgentSplit(messages)
+// conversationPrompt renders the whole conversation as one prompt for providers
+// that keep no session of their own.
+func conversationPrompt(messages []ChatMessage) (string, string) {
+	system, prior, tail := splitConversation(messages)
 
 	blocks := make([]string, 0, len(prior))
 	for _, message := range prior {
 		role := strings.ToUpper(strings.TrimSpace(message.Role))
-		text := strings.TrimSpace(claudeAgentContent(message.Content))
+		text := strings.TrimSpace(messageText(message.Content))
 		if role == "" || text == "" {
 			continue
 		}
@@ -310,7 +310,7 @@ func claudeAgentPrompt(messages []ChatMessage) (string, string) {
 	}
 }
 
-func claudeAgentContent(content any) string {
+func messageText(content any) string {
 	switch value := content.(type) {
 	case nil:
 		return ""
@@ -319,7 +319,7 @@ func claudeAgentContent(content any) string {
 	case []ChatMessage:
 		parts := make([]string, 0, len(value))
 		for _, message := range value {
-			if text := claudeAgentContent(message.Content); text != "" {
+			if text := messageText(message.Content); text != "" {
 				parts = append(parts, text)
 			}
 		}
@@ -327,7 +327,7 @@ func claudeAgentContent(content any) string {
 	case []any:
 		parts := make([]string, 0, len(value))
 		for _, block := range value {
-			if text := claudeAgentBlock(block); text != "" {
+			if text := contentBlockText(block); text != "" {
 				parts = append(parts, text)
 			}
 		}
@@ -341,7 +341,7 @@ func claudeAgentContent(content any) string {
 	}
 }
 
-func claudeAgentBlock(block any) string {
+func contentBlockText(block any) string {
 	if text, ok := block.(string); ok {
 		return text
 	}
@@ -364,7 +364,7 @@ func claudeAgentBlock(block any) string {
 type claudeAgentStream struct {
 	events     chan StreamEvent
 	cmd        *exec.Cmd
-	tools      *claudeAgentTools
+	tools      *hostToolBridge
 	transcript *claudeTranscript
 	cancel     context.CancelFunc
 	systemFile string

@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-// claudeAgentServerName is the MCP server name the bridged tools are published
-// under, so a call reaches Claude Code as mcp__host__<tool>.
-const claudeAgentServerName = "host"
+// hostToolServerName is the MCP server name the bridged tools are published
+// under, so a call reaches the agent as mcp__host__<tool>.
+const hostToolServerName = "host"
 
 // AgentToolBridge connects a provider that runs an external agent harness to the
 // host's tool implementations. Definitions is called once per run to decide
@@ -40,9 +40,10 @@ func AgentToolBridgeFromContext(ctx context.Context) (AgentToolBridge, bool) {
 	return bridge, ok
 }
 
-// claudeAgentTools serves the host's tools to the Claude Code CLI over a
-// loopback MCP endpoint for the lifetime of a single run.
-type claudeAgentTools struct {
+// hostToolBridge serves the host's tools to a hosted agent over a loopback MCP
+// endpoint for the lifetime of a single run. Every hosted provider reaches the
+// host's tools this way.
+type hostToolBridge struct {
 	ctx      context.Context
 	defs     []ToolDef
 	byName   map[string]ToolDef
@@ -53,7 +54,7 @@ type claudeAgentTools struct {
 	url      string
 }
 
-func startClaudeAgentTools(ctx context.Context, defs []ToolDef, execute func(context.Context, ToolCall) any) (*claudeAgentTools, error) {
+func startHostToolBridge(ctx context.Context, defs []ToolDef, execute func(context.Context, ToolCall) any) (*hostToolBridge, error) {
 	byName := make(map[string]ToolDef, len(defs))
 	unique := make([]ToolDef, 0, len(defs))
 	for _, def := range defs {
@@ -73,15 +74,15 @@ func startClaudeAgentTools(ctx context.Context, defs []ToolDef, execute func(con
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, fmt.Errorf("claude agent: start tool bridge: %w", err)
+		return nil, fmt.Errorf("host tools: start bridge: %w", err)
 	}
-	token, err := claudeAgentToken()
+	token, err := hostToolToken()
 	if err != nil {
 		_ = listener.Close()
-		return nil, fmt.Errorf("claude agent: %w", err)
+		return nil, fmt.Errorf("host tools: %w", err)
 	}
 
-	tools := &claudeAgentTools{
+	tools := &hostToolBridge{
 		ctx:      ctx,
 		defs:     unique,
 		byName:   byName,
@@ -100,7 +101,7 @@ func startClaudeAgentTools(ctx context.Context, defs []ToolDef, execute func(con
 	return tools, nil
 }
 
-func claudeAgentToken() (string, error) {
+func hostToolToken() (string, error) {
 	var buf [32]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return "", err
@@ -108,16 +109,18 @@ func claudeAgentToken() (string, error) {
 	return hex.EncodeToString(buf[:]), nil
 }
 
-// ToolName is the name Claude Code sees for a host tool.
-func (t *claudeAgentTools) ToolName(name string) string {
-	return "mcp__" + claudeAgentServerName + "__" + name
+// ToolName is the name the agent sees for a host tool, namespaced so a call
+// cannot collide with one of its own.
+func (t *hostToolBridge) ToolName(name string) string {
+	return "mcp__" + hostToolServerName + "__" + name
 }
 
-// Config renders the --mcp-config payload that points the CLI at this bridge.
-func (t *claudeAgentTools) Config() (string, error) {
+// Config renders the --mcp-config payload that points the Claude Code CLI at
+// this bridge.
+func (t *hostToolBridge) Config() (string, error) {
 	payload := map[string]any{
 		"mcpServers": map[string]any{
-			claudeAgentServerName: map[string]any{
+			hostToolServerName: map[string]any{
 				"type":    "http",
 				"url":     t.url,
 				"headers": map[string]any{"Authorization": "Bearer " + t.token},
@@ -126,12 +129,22 @@ func (t *claudeAgentTools) Config() (string, error) {
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("claude agent: encode tool bridge config: %w", err)
+		return "", fmt.Errorf("host tools: encode bridge config: %w", err)
 	}
 	return string(encoded), nil
 }
 
-func (t *claudeAgentTools) Close() error {
+// MCPServer is this bridge as an ACP session MCP server. ACP v1 has no type
+// discriminator: a config with a url is HTTP.
+func (t *hostToolBridge) MCPServer() map[string]any {
+	return map[string]any{
+		"name":    hostToolServerName,
+		"url":     t.url,
+		"headers": []any{map[string]any{"name": "Authorization", "value": "Bearer " + t.token}},
+	}
+}
+
+func (t *hostToolBridge) Close() error {
 	if t == nil || t.server == nil {
 		return nil
 	}
@@ -139,14 +152,14 @@ func (t *claudeAgentTools) Close() error {
 	return nil
 }
 
-type claudeAgentRPC struct {
+type hostToolRPC struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params"`
 }
 
-func (t *claudeAgentTools) handle(w http.ResponseWriter, r *http.Request) {
+func (t *hostToolBridge) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -162,7 +175,7 @@ func (t *claudeAgentTools) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var request claudeAgentRPC
+	var request hostToolRPC
 	if err := json.Unmarshal(body, &request); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -186,7 +199,7 @@ func (t *claudeAgentTools) handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (t *claudeAgentTools) initializeResult(params json.RawMessage) map[string]any {
+func (t *hostToolBridge) initializeResult(params json.RawMessage) map[string]any {
 	version := "2025-06-18"
 	var payload struct {
 		ProtocolVersion string `json:"protocolVersion"`
@@ -200,11 +213,11 @@ func (t *claudeAgentTools) initializeResult(params json.RawMessage) map[string]a
 	return map[string]any{
 		"protocolVersion": version,
 		"capabilities":    map[string]any{"tools": map[string]any{}},
-		"serverInfo":      map[string]any{"name": claudeAgentServerName, "version": "1.0.0"},
+		"serverInfo":      map[string]any{"name": hostToolServerName, "version": "1.0.0"},
 	}
 }
 
-func (t *claudeAgentTools) listResult() map[string]any {
+func (t *hostToolBridge) listResult() map[string]any {
 	listed := make([]map[string]any, 0, len(t.defs))
 	for _, def := range t.defs {
 		entry := map[string]any{"name": def.Function.Name}
@@ -221,7 +234,7 @@ func (t *claudeAgentTools) listResult() map[string]any {
 	return map[string]any{"tools": listed}
 }
 
-func (t *claudeAgentTools) callResult(params json.RawMessage) map[string]any {
+func (t *hostToolBridge) callResult(params json.RawMessage) map[string]any {
 	var payload struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -241,7 +254,7 @@ func (t *claudeAgentTools) callResult(params json.RawMessage) map[string]any {
 	return claudeAgentToolText(output, strings.HasPrefix(strings.TrimSpace(output), "tool error:"))
 }
 
-func (t *claudeAgentTools) run(name, arguments string) (output string) {
+func (t *hostToolBridge) run(name, arguments string) (output string) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			output = fmt.Sprintf("tool error: %s panicked: %v", name, recovered)
@@ -286,12 +299,12 @@ func claudeAgentToolText(text string, isError bool) map[string]any {
 	return result
 }
 
-func (t *claudeAgentTools) writeResult(w http.ResponseWriter, id json.RawMessage, result any) {
+func (t *hostToolBridge) writeResult(w http.ResponseWriter, id json.RawMessage, result any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-func (t *claudeAgentTools) writeError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
+func (t *hostToolBridge) writeError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"jsonrpc": "2.0",
