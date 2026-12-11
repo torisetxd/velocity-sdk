@@ -24,6 +24,7 @@ type acpStream struct {
 
 	closeOnce sync.Once
 	closed    bool
+	finished  bool
 	mu        sync.Mutex
 	err       error
 }
@@ -37,19 +38,28 @@ func (s *acpStream) Recv() (StreamEvent, error) {
 }
 
 // Close asks the agent to stop the turn. The prompt goroutine finishes on its own
-// once the agent answers, so nothing is closed here.
+// once the agent answers, so nothing is closed here, and a turn that already
+// finished is not cancelled again.
 func (s *acpStream) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
+		finished := s.finished
 		s.closed = true
 		s.mu.Unlock()
-		_ = s.conn.notify(acpMethodCancel, map[string]any{"sessionId": s.id})
+		if !finished {
+			_ = s.conn.notify(acpMethodCancel, map[string]any{"sessionId": s.id})
+		}
 		s.cancel()
 	})
 	return nil
 }
 
 func (s *acpStream) prompt(text string) {
+	defer func() {
+		s.mu.Lock()
+		s.finished = true
+		s.mu.Unlock()
+	}()
 	defer close(s.events)
 	defer s.conn.unregister(s.id)
 	defer s.cancel()
