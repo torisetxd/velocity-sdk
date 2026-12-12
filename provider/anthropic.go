@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -214,6 +213,7 @@ func (p *anthropicProvider) StreamChat(ctx context.Context, req ChatRequest) (Ch
 	}
 
 	s := &anthropicStream{
+		header:    resp.Header,
 		streamID:  streamID,
 		body:      resp.Body,
 		cancel:    cancel,
@@ -239,8 +239,7 @@ func classifyAnthropicHTTPError(resp *http.Response, requestBody, rawBody []byte
 	message := strings.TrimSpace(string(rawBody))
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		retryAfter, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return &RateLimitError{StatusCode: resp.StatusCode, RetryAfter: retryAfter, Message: fmt.Sprintf("rate limit exceeded (429): %s", message)}
+		return httpRateLimitError(resp.Header, rawBody)
 	case resp.StatusCode >= 500 || resp.StatusCode == 529:
 		return &ServerError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("server error (%d): %s", resp.StatusCode, message)}
 	}
@@ -518,6 +517,7 @@ type anthropicEvent struct {
 }
 
 type anthropicStream struct {
+	header    http.Header
 	streamID  string
 	body      io.Closer
 	cancel    context.CancelFunc
@@ -667,7 +667,7 @@ func (s *anthropicStream) advance() error {
 		s.stopped = true
 		s.finishStream()
 	case "error":
-		return anthropicStreamError(ev.Error.Type, ev.Error.Message)
+		return anthropicStreamError(ev.Error.Type, ev.Error.Message, s.header, payload)
 	}
 	return nil
 }
@@ -679,11 +679,11 @@ func (s *anthropicStream) finishStream() {
 	s.pending = append(s.pending, StreamEvent{FinishReason: s.finish, Usage: &usage, TotalTokens: usage.TotalTokens})
 }
 
-func anthropicStreamError(kind, message string) error {
+func anthropicStreamError(kind, message string, header http.Header, payload string) error {
 	msg := fmt.Sprintf("anthropic stream error (%s): %s", kind, message)
 	switch kind {
-	case "rate_limit_error":
-		return &RateLimitError{StatusCode: http.StatusTooManyRequests, Message: msg}
+	case "rate_limit_error", "usage_limit_reached":
+		return &RateLimitError{StatusCode: http.StatusTooManyRequests, Message: msg, RetryAfter: rateLimitRetryAfter(header, []byte(payload))}
 	case "overloaded_error":
 		return &ServerError{StatusCode: 529, Message: msg}
 	case "api_error":

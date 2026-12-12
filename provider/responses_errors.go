@@ -15,14 +15,14 @@ type responsesAPIError struct {
 }
 
 type responsesErrorEnvelope struct {
-	Type     string             `json:"type"`
+	responsesAPIError
 	Error    *responsesAPIError `json:"error"`
 	Response *struct {
 		Error *responsesAPIError `json:"error"`
 	} `json:"response"`
 }
 
-func parseResponsesStreamError(payload string) (error, bool) {
+func parseResponsesStreamError(payload string, header http.Header) (error, bool) {
 	var envelope responsesErrorEnvelope
 	if err := json.Unmarshal([]byte(payload), &envelope); err != nil {
 		return nil, false
@@ -32,6 +32,9 @@ func parseResponsesStreamError(payload string) (error, bool) {
 	switch envelope.Type {
 	case "error":
 		apiErr = envelope.Error
+		if apiErr == nil && envelope.Code != "" {
+			apiErr = &envelope.responsesAPIError
+		}
 	case "response.failed", "response.incomplete":
 		if envelope.Response != nil {
 			apiErr = envelope.Response.Error
@@ -46,7 +49,11 @@ func parseResponsesStreamError(payload string) (error, bool) {
 	if apiErr == nil {
 		return fmt.Errorf("responses stream ended with %s without error details", envelope.Type), true
 	}
-	return classifyResponsesAPIError(*apiErr), true
+	err := classifyResponsesAPIError(*apiErr)
+	if limit, ok := IsRateLimitError(err); ok {
+		limit.RetryAfter = rateLimitRetryAfter(header, []byte(payload))
+	}
+	return err, true
 }
 
 func classifyResponsesAPIError(apiErr responsesAPIError) error {
@@ -88,15 +95,12 @@ func classifyResponsesAPIError(apiErr responsesAPIError) error {
 }
 
 func isResponsesRateLimitError(errorType, code string) bool {
-	if errorType == "rate_limit_error" {
-		return true
+	for _, value := range []string{errorType, code} {
+		switch value {
+		case "rate_limit_exceeded", "ratelimitexceeded", "usage_limit_reached",
+			"rate_limit_error", "too_many_requests", "subscription_sharing_usage_limit_exceeded":
+			return true
+		}
 	}
-	switch code {
-	case "rate_limit_exceeded", "ratelimitexceeded",
-		"rate_limit_error", "too_many_requests",
-		"subscription_sharing_usage_limit_exceeded":
-		return true
-	default:
-		return false
-	}
+	return false
 }

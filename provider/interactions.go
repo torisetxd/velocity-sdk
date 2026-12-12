@@ -337,15 +337,7 @@ func classifyInteractionsHTTPError(resp *http.Response, requestBody, rawBody []b
 	}
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
-		retryAfter := 0
-		if ra := resp.Header.Get("Retry-After"); ra != "" {
-			fmt.Sscanf(ra, "%d", &retryAfter)
-		}
-		return &RateLimitError{
-			StatusCode: resp.StatusCode,
-			RetryAfter: retryAfter,
-			Message:    fmt.Sprintf("rate limit exceeded (429): %s", message),
-		}
+		return httpRateLimitError(resp.Header, rawBody)
 	case resp.StatusCode >= 500:
 		return &ServerError{
 			StatusCode: resp.StatusCode,

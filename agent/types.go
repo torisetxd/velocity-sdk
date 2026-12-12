@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"time"
 
 	vcontext "velocitylabs.cc/sdk/context"
 	"velocitylabs.cc/sdk/provider"
@@ -58,6 +59,7 @@ var (
 )
 
 type RetryStatus struct {
+	RetryAt time.Time
 	Attempt int
 	Max     int
 	Done    bool

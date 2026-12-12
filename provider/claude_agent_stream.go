@@ -31,6 +31,7 @@ func (u *claudeAgentUsage) toTokenUsage(cost float64) *TokenUsage {
 }
 
 type claudeAgentEnvelope struct {
+	Error     json.RawMessage `json:"error"`
 	Type      string          `json:"type"`
 	Subtype   string          `json:"subtype"`
 	Event     json.RawMessage `json:"event"`
@@ -88,13 +89,14 @@ type claudeAgentRateLimit struct {
 }
 
 type claudeAgentDecoder struct {
-	stream     *claudeAgentStream
-	transcript *claudeTranscript
-	ctx        context.Context
-	sawResult  bool
-	sawDelta   bool
-	emitted    bool
-	rateLimit  *claudeAgentRateLimit
+	stream         *claudeAgentStream
+	transcript     *claudeTranscript
+	ctx            context.Context
+	sawResult      bool
+	sawDelta       bool
+	emitted        bool
+	rateLimit      *claudeAgentRateLimit
+	assistantError string
 }
 
 func (d *claudeAgentDecoder) emit(event StreamEvent) bool {
@@ -121,6 +123,15 @@ func (d *claudeAgentDecoder) decodeLine(raw []byte) {
 	case "system":
 		d.decodeSession(envelope)
 	case "user", "assistant":
+		// A synthetic error message is not assistant output. Emitting it would
+		// mark the turn unsafe to retry before the result carries its error.
+		if envelope.Type == "assistant" {
+			d.assistantError = ""
+			_ = json.Unmarshal(envelope.Error, &d.assistantError)
+			if d.assistantError != "" || d.rejected() {
+				return
+			}
+		}
 		d.record(envelope)
 		if envelope.Type == "assistant" {
 			d.decodeAssistant(envelope.Message)
@@ -276,6 +287,9 @@ func (d *claudeAgentDecoder) decodeResult(raw []byte) {
 	if !result.IsError {
 		return
 	}
+	if result.APIError == "" {
+		result.APIError = d.assistantError
+	}
 	message := text
 	if message == "" {
 		message = result.APIError
@@ -295,7 +309,8 @@ func (d *claudeAgentDecoder) failure(message string, result claudeAgentResult) e
 	lower := strings.ToLower(message + " " + result.APIError)
 	switch {
 	case result.APIErrorStatus == http.StatusTooManyRequests,
-		result.APIError == "usage_limit_reached",
+		result.APIError == "usage_limit_reached", result.APIError == "rate_limit_error", result.APIError == "rate_limit",
+		d.rejected(),
 		strings.Contains(lower, "rate limit"),
 		strings.Contains(lower, "usage limit"),
 		strings.Contains(lower, "hit your limit"):
@@ -319,16 +334,16 @@ func (d *claudeAgentDecoder) failure(message string, result claudeAgentResult) e
 	}
 }
 
+func (d *claudeAgentDecoder) rejected() bool {
+	return d.rateLimit != nil && d.rateLimit.Status == "rejected"
+}
+
 // retryAfter reports how long the reported limit still lasts, in seconds.
 func (d *claudeAgentDecoder) retryAfter() int {
-	if d.rateLimit == nil || d.rateLimit.ResetsAt == 0 {
+	if d.rateLimit == nil || (d.rateLimit.Status != "" && !d.rejected()) {
 		return 0
 	}
-	remaining := time.Until(time.Unix(d.rateLimit.ResetsAt, 0))
-	if remaining <= 0 {
-		return 0
-	}
-	return int(remaining.Seconds())
+	return retrySeconds(time.Until(time.Unix(d.rateLimit.ResetsAt, 0)).Seconds())
 }
 
 func (d *claudeAgentDecoder) resetNote() string {

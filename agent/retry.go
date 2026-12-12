@@ -9,8 +9,6 @@ import (
 	"velocitylabs.cc/sdk/provider"
 )
 
-const maxTurnRetryDelay = 60 * time.Second
-
 type turnRetryState struct {
 	rateLimitAttempts int
 	serverAttempts    int
@@ -25,22 +23,18 @@ func (r Runner) retryTurnAfter(ctx context.Context, err error, state *turnRetryS
 	}
 
 	if rateLimitErr, ok := provider.IsRateLimitError(err); ok {
-		state.rateLimitAttempts++
 		maxAttempts := r.effectiveMaxRetries()
 		if state.rateLimitAttempts >= maxAttempts {
-			r.emitRetry(RetryStatus{Attempt: state.rateLimitAttempts, Max: maxAttempts, Done: true, Reason: "rate limit"})
 			return false, fmt.Errorf("rate limit exceeded after %d retries: %w", maxAttempts, rateLimitErr)
 		}
 
+		state.rateLimitAttempts++
 		state.record(state.rateLimitAttempts, maxAttempts, "rate limit")
-		r.emitRetry(RetryStatus{Attempt: state.rateLimitAttempts, Max: maxAttempts, Done: false, Reason: "rate limit"})
 		delay := 2 * time.Second
 		if rateLimitErr.RetryAfter > 0 {
 			delay = time.Duration(rateLimitErr.RetryAfter) * time.Second
 		}
-		if delay > maxTurnRetryDelay {
-			delay = maxTurnRetryDelay
-		}
+		r.emitRetry(RetryStatus{Attempt: state.rateLimitAttempts, Max: maxAttempts, Reason: "rate limit", RetryAt: time.Now().Add(delay)})
 		return waitForTurnRetry(ctx, delay)
 	}
 

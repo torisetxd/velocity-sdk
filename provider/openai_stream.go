@@ -128,16 +128,8 @@ func streamChatCompletions(
 			"body_bytes":  len(rawBody),
 			"body_sha256": debugtrace.Digest(string(rawBody)),
 		})
-		if resp.StatusCode == 429 {
-			retryAfter := 0
-			if ra := resp.Header.Get("Retry-After"); ra != "" {
-				fmt.Sscanf(ra, "%d", &retryAfter)
-			}
-			return nil, &RateLimitError{
-				StatusCode: 429,
-				RetryAfter: retryAfter,
-				Message:    fmt.Sprintf("rate limit exceeded (429): %s", strings.TrimSpace(string(rawBody))),
-			}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return nil, httpRateLimitError(resp.Header, rawBody)
 		}
 		if resp.StatusCode >= 500 {
 			return nil, &ServerError{
