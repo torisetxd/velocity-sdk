@@ -19,11 +19,12 @@ const (
 )
 
 type chatgptProvider struct {
-	inner      *responsesProvider
-	turns      chatGPTTurnCache
-	codexTurns codexSlots[chatGPTTurnCache]
-	warnOnce   sync.Once
-	legacy     bool
+	inner         *responsesProvider
+	turns         chatGPTTurnCache
+	codexTurns    codexSlots[chatGPTTurnCache]
+	codexPrefixes codexSlots[codexPrefixHistory]
+	warnOnce      sync.Once
+	legacy        bool
 }
 
 // NewChatGPTProvider constructs a ChatGPT Responses provider. Requests are
@@ -68,10 +69,14 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 		return nil, err
 	}
 	payload["prompt_cache_key"] = affinity
+	var prefix *codexPrefix
 	turns := &p.turns
 	if p.legacy {
 		prepareCodexMetadata(&req, payload, affinity)
 		turns = p.codexTurns.slot(affinity + "\x00" + req.TurnID)
+		if cacheDebugEnabled() || debugtrace.Enabled() {
+			prefix = fingerprintCodexPrefix(payload, req.CodexWindowID)
+		}
 	}
 	body, err = json.Marshal(payload)
 	if err != nil {
@@ -87,7 +92,9 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 	}
 	observer := &responsesObserver{
 		Headers: func(streamID string, header http.Header) {
-			logChatGPTResponseCacheHeaders(streamID, header)
+			if !p.legacy {
+				logChatGPTResponseCacheHeaders(streamID, header)
+			}
 			state := strings.TrimSpace(header.Get(chatGPTTurnStateHeader))
 			trace.turnStateSeen, trace.turnStateNewLen = state != "", len(state)
 			turns.put(req.TurnID, token, state)
@@ -96,6 +103,9 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 			trace.echoedCacheKey = echoedPromptCacheKey
 			if usage != nil {
 				trace.cachedTokens, trace.inputTokens = usage.CachedTokens, usage.InputTokens
+			}
+			if prefix != nil && usage != nil {
+				p.codexPrefixes.slot(affinity).record(affinity, prefix, usage)
 			}
 			trace.log()
 			p.warnAffinityUnhonored(affinity, echoedPromptCacheKey)

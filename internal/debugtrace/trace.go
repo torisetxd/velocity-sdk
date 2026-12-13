@@ -33,6 +33,11 @@ func Digest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func Enabled() bool {
+	ensureSinks()
+	return sink != io.Discard
+}
+
 func Log(event string, fields map[string]any) {
 	ensureSinks()
 	if sink == io.Discard {
