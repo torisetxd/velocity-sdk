@@ -107,6 +107,7 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 	// One id per user turn: providers that carry per-turn server state reuse it
 	// across the tool rounds of this turn and never across turns.
 	turnID := uuid.New().String()
+	windowNumber := contextWindowNumber(history)
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -133,7 +134,12 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 		if len(history) != previousLength {
 			renderedHistory, _ = vcontext.RenderHistory(vcontext.ConfigurationHistory(history, r.Model), caps)
 		}
+		beforeCompression := len(history)
 		r.maybeAutoCompress(ctx, sess.ID, definitions, &history, &renderedHistory, &warnings, &lastReportedTotalTokens, &lastTotalTokens)
+
+		if len(history) != beforeCompression {
+			windowNumber = contextWindowNumber(history)
+		}
 
 		messages := renderedHistory
 		if r.PrepareMessages != nil {
@@ -141,14 +147,15 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 		}
 
 		req := provider.ChatRequest{
-			Model:          r.Model.Model,
-			Messages:       messages,
-			Tools:          definitions,
-			ToolChoice:     "auto",
-			Stream:         true,
-			ExtraBody:      provider.CopyMapAny(r.ModelExtra),
-			PromptCacheKey: vcontext.PromptCacheKeyForSession(r.Provider, r.PromptCacheEnabled, sess.ID),
-			TurnID:         turnID,
+			Model:             r.Model.Model,
+			Messages:          messages,
+			Tools:             definitions,
+			ToolChoice:        "auto",
+			Stream:            true,
+			ExtraBody:         provider.CopyMapAny(r.ModelExtra),
+			PromptCacheKey:    vcontext.PromptCacheKeyForSession(r.Provider, r.PromptCacheEnabled, sess.ID),
+			TurnID:            turnID,
+			CodexWindowNumber: windowNumber,
 		}
 		if len(definitions) == 0 {
 			req.ToolChoice = ""
@@ -454,6 +461,16 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 			renderedHistory = append(renderedHistory, vcontext.EventToProviderMessage(ev, caps))
 		}
 	}
+}
+
+func contextWindowNumber(history []Event) int {
+	number := 1
+	for i := range history {
+		if history[i].Kind == vcontext.EventKindCompressionBoundary {
+			number++
+		}
+	}
+	return number
 }
 
 func (r Runner) maybeAutoCompress(ctx context.Context, sessionID string, tools []provider.ToolDef, history *[]Event, renderedHistory *[]provider.ChatMessage, warnings *[]string, reportedTotalTokens *int, lastTotalTokens *int) {

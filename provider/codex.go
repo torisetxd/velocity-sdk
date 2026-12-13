@@ -65,24 +65,3 @@ func addCodexHeaders(headers map[string]string, token string) {
 		headers["chatgpt-account-id"] = id
 	}
 }
-
-// codexTurnMetadata carries logical identity independently of cache routing.
-func codexTurnMetadata(req ChatRequest, affinity string) string {
-	if strings.TrimSpace(req.CodexTurnMetadata) != "" {
-		return req.CodexTurnMetadata
-	}
-	metadata := map[string]string{"session_id": affinity, "thread_id": affinity}
-	if req.TurnID != "" {
-		metadata["turn_id"] = req.TurnID
-	}
-	window := req.CodexWindowID
-	if window == "" {
-		window = affinity
-	}
-	metadata["window_id"] = window
-	if req.CodexParentThreadID != "" {
-		metadata["parent_thread_id"] = req.CodexParentThreadID
-	}
-	data, _ := json.Marshal(metadata)
-	return string(data)
-}

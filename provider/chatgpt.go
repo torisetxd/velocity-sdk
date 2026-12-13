@@ -19,10 +19,11 @@ const (
 )
 
 type chatgptProvider struct {
-	inner    *responsesProvider
-	turns    chatGPTTurnCache
-	warnOnce sync.Once
-	legacy   bool
+	inner      *responsesProvider
+	turns      chatGPTTurnCache
+	codexTurns codexSlots[chatGPTTurnCache]
+	warnOnce   sync.Once
+	legacy     bool
 }
 
 // NewChatGPTProvider constructs a ChatGPT Responses provider. Requests are
@@ -67,21 +68,17 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 		return nil, err
 	}
 	payload["prompt_cache_key"] = affinity
+	turns := &p.turns
 	if p.legacy {
-		metadata := codexTurnMetadata(req, affinity)
-		existing, _ := payload["client_metadata"].(map[string]any)
-		if existing == nil {
-			existing = map[string]any{}
-		}
-		existing[chatGPTTurnMetadataHeader] = metadata
-		payload["client_metadata"] = existing
+		prepareCodexMetadata(&req, payload, affinity)
+		turns = p.codexTurns.slot(affinity + "\x00" + req.TurnID)
 	}
 	body, err = json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode ChatGPT Responses request: %w", err)
 	}
 
-	turnState := p.turns.get(req.TurnID, token)
+	turnState := turns.get(req.TurnID, token)
 	trace := chatGPTRequestTrace{
 		sentSessionID: affinity,
 		sentCacheKey:  affinity,
@@ -93,7 +90,7 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 			logChatGPTResponseCacheHeaders(streamID, header)
 			state := strings.TrimSpace(header.Get(chatGPTTurnStateHeader))
 			trace.turnStateSeen, trace.turnStateNewLen = state != "", len(state)
-			p.turns.put(req.TurnID, token, state)
+			turns.put(req.TurnID, token, state)
 		},
 		Complete: func(echoedPromptCacheKey string, usage *TokenUsage) {
 			trace.echoedCacheKey = echoedPromptCacheKey
@@ -107,16 +104,7 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 	headers := chatGPTRequestHeaders(req, affinity, turnState)
 	if p.legacy {
 		addCodexHeaders(headers, token)
-		if req.CodexAccountID != "" {
-			headers["chatgpt-account-id"] = req.CodexAccountID
-		}
-		if req.CodexDataResidency != "" {
-			headers["x-openai-internal-codex-residency"] = req.CodexDataResidency
-		}
-		headers[chatGPTTurnMetadataHeader] = codexTurnMetadata(req, affinity)
-		if headers[chatGPTWindowIDHeader] == "" {
-			headers[chatGPTWindowIDHeader] = affinity
-		}
+		addCodexRouting(headers, payload, req, p.inner.apiURL == DefaultCodexURL)
 	}
 	stream, err := streamResponses(ctx, p.inner.httpClient, p.inner.apiURL, token, body, headers, chatGPTResponsesOutputKey, observer)
 	if err != nil {
