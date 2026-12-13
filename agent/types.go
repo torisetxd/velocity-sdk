@@ -140,12 +140,14 @@ type Runner struct {
 	PrepareMessages        func(ctx context.Context, messages []provider.ChatMessage) []provider.ChatMessage
 	DecorateAssistantEvent func(ev *Event)
 	AutoCompress           AutoCompress
-	AutoCompressFn         func() AutoCompress
-	Compress               func(context.Context, []Event, []provider.ToolDef, string) (CompressionResult, error)
-	MaxRetries             int
-	MaxEmptyRetries        int
-	MaxServerErrorRetries  int
-	MaxToolRounds          int
+	// BackgroundCompression allows Compress to run concurrently with model and tool calls.
+	BackgroundCompression bool
+	AutoCompressFn        func() AutoCompress
+	Compress              func(context.Context, []Event, []provider.ToolDef, string) (CompressionResult, error)
+	MaxRetries            int
+	MaxEmptyRetries       int
+	MaxServerErrorRetries int
+	MaxToolRounds         int
 }
 
 type TurnResult struct {

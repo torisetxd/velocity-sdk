@@ -108,6 +108,28 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 	// across the tool rounds of this turn and never across turns.
 	turnID := uuid.New().String()
 	windowNumber := contextWindowNumber(history)
+	var compact compressionJob
+	defer compact.cancelPending()
+	merge := func(wait bool) {
+		next, ok := compact.take(ctx, history, wait)
+		if !ok {
+			return
+		}
+		if next.Err != nil {
+			r.emitCompression(next)
+			return
+		}
+		history = next.History
+		rendered, w := vcontext.RenderHistory(vcontext.ConfigurationHistory(history, r.Model), caps)
+		warnings = append(warnings, w...)
+		renderedHistory = rendered
+		vcontext.FlushInternalContext(&history, &renderedHistory, caps, r.InternalContext)
+		windowNumber = contextWindowNumber(history)
+		lastTotalTokens = next.CompressedTokens
+		lastReportedTotalTokens = lastTotalTokens
+		next.History = CloneEvents(history)
+		r.emitCompression(next)
+	}
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -134,11 +156,19 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 		if len(history) != previousLength {
 			renderedHistory, _ = vcontext.RenderHistory(vcontext.ConfigurationHistory(history, r.Model), caps)
 		}
-		beforeCompression := len(history)
-		r.maybeAutoCompress(ctx, sess.ID, definitions, &history, &renderedHistory, &warnings, &lastReportedTotalTokens, &lastTotalTokens)
-
-		if len(history) != beforeCompression {
-			windowNumber = contextWindowNumber(history)
+		cfg := r.AutoCompress
+		if r.AutoCompressFn != nil {
+			cfg = r.AutoCompressFn()
+		}
+		if !cfg.Enabled {
+			compact.cancelPending()
+		} else {
+			if !compact.running() {
+				compact.start(ctx, r, cfg, sess.ID, definitions, history, lastReportedTotalTokens)
+			}
+			if compact.running() {
+				merge(!r.BackgroundCompression || compressionUrgent(cfg, history, lastReportedTotalTokens))
+			}
 		}
 
 		messages := renderedHistory
@@ -442,6 +472,9 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 				forceFinal = false
 				continue
 			}
+			if compact.running() && (r.AutoCompressFn == nil || r.AutoCompressFn().Enabled) {
+				merge(false)
+			}
 			return TurnResult{
 				History:          history,
 				Reasoning:        allReasoning,
@@ -471,75 +504,6 @@ func contextWindowNumber(history []Event) int {
 		}
 	}
 	return number
-}
-
-func (r Runner) maybeAutoCompress(ctx context.Context, sessionID string, tools []provider.ToolDef, history *[]Event, renderedHistory *[]provider.ChatMessage, warnings *[]string, reportedTotalTokens *int, lastTotalTokens *int) {
-	if history == nil {
-		return
-	}
-	cfg := r.AutoCompress
-	if r.AutoCompressFn != nil {
-		cfg = r.AutoCompressFn()
-	}
-	reported := 0
-	if reportedTotalTokens != nil {
-		reported = *reportedTotalTokens
-	}
-	ok, reason := vcontext.ShouldAutoCompressWithTokens(cfg, *history, reported)
-	if !ok {
-		return
-	}
-	head, tail, splitOK := vcontext.SplitUnansweredTail(*history)
-	if !splitOK {
-		return
-	}
-
-	r.emitCompression(CompressionStatus{Reason: reason})
-
-	var result CompressionResult
-	var err error
-	if r.Compress != nil {
-		result, err = r.Compress(ctx, head, tools, r.Root)
-	} else {
-		result, err = vcontext.CompressConversation(ctx, r.Provider, r.Model, r.ModelExtra, head, CompressionRequestOptions{
-			PromptCacheKey: vcontext.PromptCacheKeyForSession(r.Provider, r.PromptCacheEnabled, sessionID),
-			Tools:          tools,
-			Root:           r.Root,
-			FileReader:     r.FileReader,
-		})
-	}
-	if err != nil {
-		r.emitCompression(CompressionStatus{Done: true, Reason: reason, Err: err})
-		return
-	}
-
-	next := result.History
-	if len(tail) > 0 {
-		next = append(next, CloneEvents(tail)...)
-	}
-	*history = next
-	caps := vcontext.ProviderCapabilities(r.Provider)
-	rendered, w := vcontext.RenderHistory(vcontext.ConfigurationHistory(*history, r.Model), caps)
-	*renderedHistory = rendered
-	if warnings != nil && len(w) > 0 {
-		*warnings = append(*warnings, w...)
-	}
-	vcontext.FlushInternalContext(history, renderedHistory, caps, r.InternalContext)
-	if lastTotalTokens != nil && result.CompressedTokens > 0 {
-		*lastTotalTokens = result.CompressedTokens
-	}
-	if reportedTotalTokens != nil {
-		*reportedTotalTokens = result.CompressedTokens
-	}
-	r.emitCompression(CompressionStatus{
-		Done:             true,
-		Reason:           reason,
-		Summary:          result.Summary,
-		RetainedFiles:    result.RetainedFiles,
-		History:          CloneEvents(*history),
-		OriginalTokens:   result.OriginalTokens,
-		CompressedTokens: result.CompressedTokens,
-	})
 }
 
 func (r Runner) drainQueuedPrompts(ctx context.Context, history *[]Event, renderedHistory *[]provider.ChatMessage, caps provider.Capabilities) bool {

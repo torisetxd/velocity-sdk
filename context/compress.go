@@ -204,12 +204,16 @@ func ShouldAutoCompressWithTokens(cfg AutoCompress, history []Event, totalTokens
 }
 
 func LastReportedTotalTokens(events []Event) int {
-	active := ActiveHistory(events)
-	for i := len(active) - 1; i >= 0; i-- {
-		if active[i].Kind != EventKindAssistant {
+	start := LastBoundaryIndex(events) + 1
+	// Usage on replayed assistant turns describes the old, uncompressed window.
+	if start > 0 && events[start-1].CompressionData != nil {
+		start += min(len(events)-start, max(0, events[start-1].CompressionData.ReplayedEvents))
+	}
+	for i := len(events) - 1; i >= start; i-- {
+		if events[i].Kind != EventKindAssistant {
 			continue
 		}
-		if usage, ok := active[i].ProviderMeta[provider.UsageMetadataKey].(map[string]any); ok {
+		if usage, ok := events[i].ProviderMeta[provider.UsageMetadataKey].(map[string]any); ok {
 			switch total := usage["total_tokens"].(type) {
 			case int:
 				if total > 0 {
@@ -221,8 +225,8 @@ func LastReportedTotalTokens(events []Event) int {
 				}
 			}
 		}
-		if active[i].TotalTokens > 0 {
-			return active[i].TotalTokens
+		if events[i].TotalTokens > 0 {
+			return events[i].TotalTokens
 		}
 	}
 	return 0

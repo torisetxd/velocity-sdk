@@ -94,6 +94,7 @@ type RetainedFile struct {
 }
 
 type CompressionData struct {
+	ReplayedEvents   int            `json:"replayed_events,omitempty"`
 	Summary          string         `json:"summary,omitempty"`
 	Transcript       string         `json:"transcript,omitempty"`
 	RetainedFiles    []RetainedFile `json:"retained_files,omitempty"`
@@ -291,6 +292,7 @@ func CloneCompressionData(d *CompressionData) *CompressionData {
 		copy(files, d.RetainedFiles)
 	}
 	return &CompressionData{
+		ReplayedEvents:   d.ReplayedEvents,
 		Summary:          d.Summary,
 		Transcript:       d.Transcript,
 		RetainedFiles:    files,
