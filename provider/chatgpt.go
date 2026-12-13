@@ -44,6 +44,10 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 	if err != nil {
 		return nil, err
 	}
+	var latency *codexLatency
+	if p.legacy {
+		latency = newCodexLatency()
+	}
 	body, err := BuildResponsesBody(translateSystemToDeveloper(req), OpenAIRequestOptions{
 		ForceStream:            true,
 		ProviderExtraBody:      p.inner.extraBody,
@@ -83,6 +87,9 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 		return nil, fmt.Errorf("encode ChatGPT Responses request: %w", err)
 	}
 
+	if latency != nil {
+		latency.built(len(body))
+	}
 	turnState := turns.get(req.TurnID, token)
 	trace := chatGPTRequestTrace{
 		sentSessionID: affinity,
@@ -91,6 +98,7 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 		turnStateLen:  len(turnState),
 	}
 	observer := &responsesObserver{
+		latency: latency,
 		Headers: func(streamID string, header http.Header) {
 			if !p.legacy {
 				logChatGPTResponseCacheHeaders(streamID, header)

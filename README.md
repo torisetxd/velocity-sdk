@@ -37,6 +37,14 @@ sdk.Configure(sdk.Settings{
 })
 ```
 
+## Legacy Codex latency
+
+Completed legacy Codex requests include `provider_meta.codex_latency` on the assistant event without enabling debug logs. Times are milliseconds; absent milestones are omitted. `request_bytes` is the serialized body size. `protocol` and `connection_reused` describe the HTTP connection.
+
+- `serialize_ms`, `http_start_ms`, `request_written_ms`, `created_ms`, `first_delta_ms`, `first_tool_call_ms`, and `completed_ms` are offsets from the start of request construction, after authentication. `first_delta_type` identifies the first raw generation delta, before tool arguments are buffered. `stream_ms` spans that delta through completion.
+- `connection_ms` includes pool wait and any connection setup, including `tls_ms` when observed. `upload_ms` spans headers written to request written, not acknowledgement by the server.
+- `ttfb_ms` starts at HTTP dispatch; `after_write_ms` starts when the request is written. Both end at the first response byte and include network delay, not just server processing.
+
 ## Gemini Interactions API (Gemini API and Vertex AI)
 
 ```go

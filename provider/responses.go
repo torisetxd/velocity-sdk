@@ -412,6 +412,7 @@ func generateShortID() string {
 // responsesObserver lets a caller inspect response metadata. The API-key path
 // passes nil and keeps the previous behaviour.
 type responsesObserver struct {
+	latency *codexLatency
 	// Headers receives the response headers before the body is streamed.
 	Headers func(streamID string, header http.Header)
 	// Complete receives the prompt_cache_key echoed by the response together
@@ -484,6 +485,9 @@ func streamResponses(
 		}
 	}
 
+	if observer != nil && observer.latency != nil {
+		httpReq = observer.latency.trace(httpReq)
+	}
 	resp, err := httpClient.Do(httpReq)
 	if err != nil {
 		debugtrace.Log("provider.request_error", map[string]any{
@@ -609,6 +613,10 @@ func (s *responsesStream) Recv() (StreamEvent, error) {
 			return StreamEvent{}, err
 		}
 
+		var received time.Time
+		if s.observer != nil && s.observer.latency != nil {
+			received = time.Now()
+		}
 		payload = strings.TrimSpace(payload)
 		if s.requireCompletion && s.accessToken != "" {
 			payload = strings.ReplaceAll(payload, s.accessToken, "[REDACTED]")
@@ -646,9 +654,12 @@ func (s *responsesStream) Recv() (StreamEvent, error) {
 			return StreamEvent{}, streamErr
 		}
 
-		ev := s.parseEvent(payload)
+		ev := s.parseEvent(payload, received)
 		if ev == nil {
 			continue
+		}
+		if len(ev.ToolCallDeltas) > 0 && s.observer != nil && s.observer.latency != nil {
+			s.observer.latency.toolReady()
 		}
 
 		return *ev, nil
@@ -718,7 +729,7 @@ func (s *responsesStream) handleFinalEvent() (StreamEvent, error) {
 	return StreamEvent{}, io.EOF
 }
 
-func (s *responsesStream) parseEvent(payload string) *StreamEvent {
+func (s *responsesStream) parseEvent(payload string, received time.Time) *StreamEvent {
 	var raw struct {
 		Type string `json:"type"`
 	}
@@ -731,6 +742,9 @@ func (s *responsesStream) parseEvent(payload string) *StreamEvent {
 			"error":         err.Error(),
 		})
 		return nil
+	}
+	if s.observer != nil && s.observer.latency != nil {
+		s.observer.latency.observe(raw.Type, received)
 	}
 	debugtrace.Log("provider.responses_event", map[string]any{
 		"protocol":  "responses",
@@ -955,6 +969,12 @@ func (s *responsesStream) parseCompletedEvent(payload string) *StreamEvent {
 		if len(output) > 0 {
 			event.ProviderMeta = map[string]any{s.outputMetaKey: CopyReasoningDetails(output)}
 		}
+	}
+	if s.observer != nil && s.observer.latency != nil {
+		if event.ProviderMeta == nil {
+			event.ProviderMeta = make(map[string]any)
+		}
+		event.ProviderMeta["codex_latency"] = s.observer.latency.finish(s.resp.Proto)
 	}
 	if event.Usage != nil || len(event.ProviderMeta) > 0 {
 		return event
