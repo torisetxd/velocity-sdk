@@ -205,6 +205,9 @@ func (s *claudeAgentStream) pump(ctx context.Context, p *claudeProcess, l *hoste
 			decoder.decodeLine(line)
 		}
 	}
+	if l.tools != nil {
+		l.tools.bind(nil, nil)
+	}
 	if s.err != nil || ctx.Err() != nil || t == nil || !decoder.emitted {
 		return
 	}

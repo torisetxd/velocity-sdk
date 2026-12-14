@@ -367,10 +367,10 @@ func (c *acpConn) died() bool {
 
 func (c *acpConn) close() {
 	c.markDead(nil)
-	_ = c.stdin.Close()
 	if c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 	}
+	_ = c.stdin.Close()
 }
 
 // acpCallError maps a JSON-RPC error onto the error types hosts already retry on.

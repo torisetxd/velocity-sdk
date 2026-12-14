@@ -672,18 +672,18 @@ func (c *streamClock) timing(end time.Time) Timing {
 
 func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatRequest, earlyResults *[]any) (singleTurnResult, bool, error) {
 	clock := &streamClock{start: time.Now()}
+	// A hosted agent can already have executed tools before it emits any text.
+	reporter, ok := r.Provider.(provider.CapabilityReporter)
+	hosted := ok && reporter.Capabilities().HostedAgent
+	retrySafe := !hosted
 	stream, err := r.Provider.StreamChat(ctx, req)
 	if err != nil {
 		if IsTurnInterrupted(ctx) {
 			return singleTurnResult{}, false, ErrTurnInterrupted
 		}
-		return singleTurnResult{}, true, err
+		return singleTurnResult{}, retrySafe, err
 	}
 	defer stream.Close()
-	// A hosted agent can already have executed tools before it emits any text.
-	reporter, ok := r.Provider.(provider.CapabilityReporter)
-	hosted := ok && reporter.Capabilities().HostedAgent
-	retrySafe := !hosted
 
 	assistantText := ""
 	seenContentText := false

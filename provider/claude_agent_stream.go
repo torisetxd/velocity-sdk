@@ -181,6 +181,7 @@ func (d *claudeAgentDecoder) record(envelope claudeAgentEnvelope) {
 		return
 	}
 	if err := transcript.commitPrompt(); err != nil {
+		d.stream.setError(err)
 		return
 	}
 	transcript.append(envelope.Type, envelope.Message, envelope.UUID, envelope.Timestamp)
@@ -347,8 +348,7 @@ func (d *claudeAgentDecoder) decodeResult(raw []byte) {
 	d.stream.setError(d.failure(message, result))
 }
 
-// failure maps the run's error onto the error types hosts already understand, so
-// rate limits and overloads retry instead of looking like programming errors.
+// Keep typed provider failures for callers without replaying a hosted turn.
 func (d *claudeAgentDecoder) failure(message string, result claudeAgentResult) error {
 	lower := strings.ToLower(message + " " + result.APIError)
 	switch {

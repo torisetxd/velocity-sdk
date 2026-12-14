@@ -47,14 +47,17 @@ func (s *acpStream) Close() error {
 func (s *acpStream) prompt(blocks []map[string]any, prior []claudeTurn, tail []map[string]any) {
 	defer close(s.done)
 	defer close(s.events)
-	if s.lease.tools != nil {
-		s.lease.tools.bind(s.ctx, s.lease.bridge.Execute)
-	}
 	var logs []agyLog
 	if s.conn.init.antigravity() {
 		logs = watchAGY(s.ctx, s.id)
 	}
+	if s.lease.tools != nil {
+		s.lease.tools.bind(s.ctx, s.lease.bridge.Execute)
+	}
 	s.err = s.run(blocks, logs)
+	if s.lease.tools != nil {
+		s.lease.tools.bind(nil, nil)
+	}
 	if s.ctx.Err() == nil {
 		if err := agyFailure(s.ctx, logs); err != nil {
 			s.err = err
@@ -64,14 +67,22 @@ func (s *acpStream) prompt(blocks []map[string]any, prior []claudeTurn, tail []m
 		s.err = s.ctx.Err()
 	}
 	if s.err != nil && !s.conn.died() {
-		go s.conn.notify(acpMethodCancel, map[string]any{"sessionId": s.id})
+		notified := make(chan struct{})
+		go func() {
+			defer close(notified)
+			_ = s.conn.notify(acpMethodCancel, map[string]any{"sessionId": s.id})
+		}()
+		select {
+		case <-notified:
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	s.cancel()
 	s.conn.unregister(s.id)
 	if s.err == nil && strings.TrimSpace(s.reply.String()) != "" {
 		s.err = s.lease.saveACP(s.id, prior, tail, s.reply.String())
 	}
-	s.lease.release(s.err == nil && s.reply.Len() > 0)
+	s.lease.release(s.err == nil && strings.TrimSpace(s.reply.String()) != "")
 }
 
 func (s *acpStream) request(blocks []map[string]any, answers chan<- error) {
