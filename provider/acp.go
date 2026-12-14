@@ -63,7 +63,7 @@ func NewACPProvider(options ACPOptions) Provider {
 // Capabilities reports what the provider can carry. Tool calls are the agent's
 // own and never reach the host's loop, so they are not advertised.
 func (p *acpProvider) Capabilities() Capabilities {
-	return Capabilities{SupportsReasoning: true}
+	return Capabilities{HostedAgent: true, SupportsReasoning: true}
 }
 
 func (p *acpProvider) StreamChat(ctx context.Context, req ChatRequest) (ChatStream, error) {

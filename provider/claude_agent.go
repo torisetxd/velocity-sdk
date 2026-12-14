@@ -42,7 +42,7 @@ func NewClaudeAgentProvider(options ClaudeAgentOptions) Provider {
 }
 
 func (p *claudeAgentProvider) Capabilities() Capabilities {
-	return Capabilities{SupportsReasoning: true, SupportsToolCalls: true, SupportsImages: true}
+	return Capabilities{HostedAgent: true, SupportsReasoning: true, SupportsToolCalls: true, SupportsImages: true}
 }
 
 func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (ChatStream, error) {

@@ -3,6 +3,7 @@ package provider
 import "context"
 
 type Capabilities struct {
+	HostedAgent                 bool
 	SupportsReasoning           bool
 	SupportsReasoningDetails    bool
 	SupportsImages              bool

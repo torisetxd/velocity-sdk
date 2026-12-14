@@ -680,7 +680,10 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 		return singleTurnResult{}, true, err
 	}
 	defer stream.Close()
-	retrySafe := true
+	// A hosted agent can already have executed tools before it emits any text.
+	reporter, ok := r.Provider.(provider.CapabilityReporter)
+	hosted := ok && reporter.Capabilities().HostedAgent
+	retrySafe := !hosted
 
 	assistantText := ""
 	seenContentText := false
@@ -943,6 +946,9 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 	if streamInterrupted || IsTurnInterrupted(ctx) {
 		res = sanitizeInterruptedTurn(res, !streamInterrupted)
 		return res, false, ErrTurnInterrupted
+	}
+	if hosted && strings.TrimSpace(assistantText) == "" && len(toolCalls) == 0 {
+		return res, false, errors.New("hosted agent ended without a reply; not retrying because tools may already have run")
 	}
 	return res, retrySafe, nil
 }
