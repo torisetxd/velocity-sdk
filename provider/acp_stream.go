@@ -50,7 +50,16 @@ func (s *acpStream) prompt(blocks []map[string]any, prior []claudeTurn, tail []m
 	if s.lease.tools != nil {
 		s.lease.tools.bind(s.ctx, s.lease.bridge.Execute)
 	}
-	s.err = s.run(blocks)
+	var logs []agyLog
+	if s.conn.init.antigravity() {
+		logs = watchAGY(s.ctx, s.id)
+	}
+	s.err = s.run(blocks, logs)
+	if s.ctx.Err() == nil {
+		if err := agyFailure(s.ctx, logs); err != nil {
+			s.err = err
+		}
+	}
 	if s.ctx.Err() != nil {
 		s.err = s.ctx.Err()
 	}
@@ -100,7 +109,7 @@ func (s *acpStream) stopReason(raw json.RawMessage) error {
 	}
 }
 
-func (s *acpStream) run(blocks []map[string]any) error {
+func (s *acpStream) run(blocks []map[string]any, logs []agyLog) error {
 	answers := make(chan error)
 	pending := 1
 	go s.request(blocks, answers)
@@ -109,6 +118,7 @@ func (s *acpStream) run(blocks []map[string]any) error {
 	defer timer.Stop()
 	active := make(acpActivity)
 	agy := s.conn.init.antigravity()
+	var verify <-chan time.Time
 	var wake <-chan time.Time
 	var hold <-chan time.Time
 	for {
@@ -119,6 +129,10 @@ func (s *acpStream) run(blocks []map[string]any) error {
 			return s.conn.failure()
 		case <-hold:
 			return errors.New("acp: timed out waiting for background work")
+		case <-verify:
+			if err := agyFailure(s.ctx, logs); err != nil {
+				return err
+			}
 		case <-wake:
 			return nil
 		case <-timer.C:
@@ -154,6 +168,9 @@ func (s *acpStream) run(blocks []map[string]any) error {
 					s.push(StreamEvent{Content: block.Text})
 				}
 			case acpUpdateUsage:
+				if len(logs) > 0 {
+					verify = time.After(10 * time.Second)
+				}
 				s.push(StreamEvent{Usage: acpUsage(u), TotalTokens: u.Used})
 				if pending == 0 && !active.awaitingWake() {
 					return nil
