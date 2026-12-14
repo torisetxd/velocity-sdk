@@ -155,9 +155,11 @@ func (o acpConfigOption) key() string {
 	return o.ID
 }
 
-func (o acpConfigOption) allows(value string) bool {
-	for _, option := range o.Options {
-		if option.Value == value || (acpConfigOption{Options: option.Options}).allows(value) {
+func (o acpConfigOption) allows(value string) bool { return acpHasChoice(o.Options, value) }
+
+func acpHasChoice(choices []acpChoice, value string) bool {
+	for _, option := range choices {
+		if option.Value == value || acpHasChoice(option.Options, value) {
 			return true
 		}
 	}

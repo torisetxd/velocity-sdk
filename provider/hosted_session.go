@@ -37,6 +37,7 @@ type hostedProcess struct {
 	tools     *hostToolBridge
 	signature string
 	timer     *time.Timer
+	idleSince time.Time
 }
 
 func (p *hostedProcess) close() {
@@ -130,7 +131,7 @@ func (l *hostedLease) prepareTools() error {
 		return nil
 	}
 	var err error
-	l.tools, err = startHostToolBridge(nil, l.definitions, nil)
+	l.tools, err = startHostToolBridge(l.definitions)
 	return err
 }
 
@@ -148,6 +149,18 @@ func (l *hostedLease) release(reuse bool) {
 	}
 	path := l.path
 	idleHosted.Lock()
+	var evicted *hostedProcess
+	if len(idleHosted.byPath) >= 4 {
+		var key string
+		for k, v := range idleHosted.byPath {
+			if evicted == nil || v.idleSince.Before(evicted.idleSince) {
+				key, evicted = k, v
+			}
+		}
+		delete(idleHosted.byPath, key)
+		evicted.timer.Stop()
+	}
+	p.idleSince = time.Now()
 	idleHosted.byPath[path] = p
 	p.timer = time.AfterFunc(10*time.Minute, func() {
 		idleHosted.Lock()
@@ -160,6 +173,21 @@ func (l *hostedLease) release(reuse bool) {
 		p.close()
 	})
 	idleHosted.Unlock()
+	if evicted != nil {
+		evicted.close()
+	}
+}
+
+// CloseIdleHostedSessions drops warm harnesses without disturbing active turns.
+func CloseIdleHostedSessions() {
+	idleHosted.Lock()
+	idle := idleHosted.byPath
+	idleHosted.byPath = make(map[string]*hostedProcess)
+	idleHosted.Unlock()
+	for _, p := range idle {
+		p.timer.Stop()
+		p.close()
+	}
 }
 
 func (l *hostedLease) historyAfter(prior []claudeTurn, tail []map[string]any, reply string) string {

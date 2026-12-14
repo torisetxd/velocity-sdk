@@ -9,7 +9,8 @@ import (
 
 func (c *acpConn) configureSession(ctx context.Context, session acpNewSessionResult, req ChatRequest) error {
 	model := strings.TrimSpace(req.Model)
-	effort := claudeAgentEffort(req.ExtraBody)
+	effort, _ := req.ExtraBody["effort"].(string)
+	effort = strings.TrimSpace(effort)
 	option, offered := acpFindOption(session.ConfigOptions, "model")
 	if model != "" && model != "default" {
 		switch {
@@ -28,7 +29,7 @@ func (c *acpConn) configureSession(ctx context.Context, session acpNewSessionRes
 					return fmt.Errorf("acp: model %q is unavailable; refresh the provider's model list", model)
 				}
 			}
-			if option.CurrentValue != model {
+			if c.init.antigravity() || option.CurrentValue != model {
 				updated, err := c.setConfigOption(ctx, session.SessionID, option.key(), model)
 				if err != nil {
 					return err

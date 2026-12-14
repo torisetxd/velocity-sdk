@@ -64,7 +64,7 @@ type hostToolBridge struct {
 	url      string
 }
 
-func startHostToolBridge(ctx context.Context, defs []ToolDef, execute func(context.Context, ToolCall) any) (*hostToolBridge, error) {
+func startHostToolBridge(defs []ToolDef) (*hostToolBridge, error) {
 	byName := make(map[string]ToolDef, len(defs))
 	unique := make([]ToolDef, 0, len(defs))
 	for _, def := range defs {
@@ -93,11 +93,9 @@ func startHostToolBridge(ctx context.Context, defs []ToolDef, execute func(conte
 	}
 
 	tools := &hostToolBridge{
-		ctx:      ctx,
 		ready:    make(chan struct{}),
 		defs:     unique,
 		byName:   byName,
-		execute:  execute,
 		listener: listener,
 		token:    token,
 	}
@@ -145,10 +143,10 @@ func (t *hostToolBridge) Config() (string, error) {
 	return string(encoded), nil
 }
 
-// MCPServer is this bridge as an ACP session MCP server. ACP v1 has no type
-// discriminator: a config with a url is HTTP.
+// MCPServer advertises the loopback HTTP transport for this ACP session.
 func (t *hostToolBridge) MCPServer() map[string]any {
 	return map[string]any{
+		"type":    "http",
 		"name":    hostToolServerName,
 		"url":     t.url,
 		"headers": []any{map[string]any{"name": "Authorization", "value": "Bearer " + t.token}},
