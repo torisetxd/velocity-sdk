@@ -71,6 +71,7 @@ type FunctionDef struct {
 }
 
 type StreamEvent struct {
+	ACPTool          *ACPToolCall
 	Role             string
 	Content          string
 	Reasoning        string

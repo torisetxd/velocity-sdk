@@ -92,13 +92,11 @@ func (s *acpStream) prompt(text string) {
 func (s *acpStream) update(update acpUpdate) {
 	switch update.SessionUpdate {
 	case acpUpdateAgentMessage, acpUpdateAgentThought:
-		text := ""
-		if update.Content != nil {
-			text = update.Content.Text
-		}
-		if text == "" {
+		var block acpTextBlock
+		if json.Unmarshal(update.Content, &block) != nil || block.Text == "" {
 			return
 		}
+		text := block.Text
 		if update.SessionUpdate == acpUpdateAgentThought {
 			s.push(StreamEvent{Reasoning: text})
 			return
@@ -107,14 +105,16 @@ func (s *acpStream) update(update acpUpdate) {
 	case acpUpdateUsage:
 		s.push(StreamEvent{Usage: acpUsage(update), TotalTokens: update.Used})
 	case acpUpdateToolCall, acpUpdateToolCallState:
-		if s.tools != nil {
-			s.tools(ACPToolCall{
-				ID:     update.ToolCallID,
-				Title:  update.Title,
-				Kind:   update.Kind,
-				Status: update.Status,
-			})
+		call := ACPToolCall{
+			ID:     update.ToolCallID,
+			Title:  update.Title,
+			Kind:   update.Kind,
+			Status: update.Status,
 		}
+		if s.tools != nil {
+			s.tools(call)
+		}
+		s.push(StreamEvent{ACPTool: &call})
 	}
 }
 

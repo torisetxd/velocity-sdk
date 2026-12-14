@@ -747,6 +747,7 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 		execCh <- execItem{idx: idx, tc: tc}
 	}
 
+	var progress acpProgress
 	lastSeenDeltaIndex := -1
 	streamInterrupted := false
 
@@ -771,7 +772,10 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 			return singleTurnResult{}, retrySafe, recvErr
 		}
 
-		clock.observe(ev.Reasoning != "", ev.Content != "" || len(ev.ToolCallDeltas) > 0)
+		clock.observe(ev.Reasoning != "", ev.Content != "" || len(ev.ToolCallDeltas) > 0 || ev.ACPTool != nil)
+		if ev.ACPTool != nil {
+			progress.update(r, *ev.ACPTool)
+		}
 
 		if ev.TotalTokens > 0 {
 			lastTotalTokens = ev.TotalTokens

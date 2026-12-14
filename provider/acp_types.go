@@ -161,15 +161,15 @@ type acpSessionUpdate struct {
 }
 
 type acpUpdate struct {
-	SessionUpdate string        `json:"sessionUpdate"`
-	Content       *acpTextBlock `json:"content"`
-	Used          int           `json:"used"`
-	Size          int           `json:"size"`
-	Cost          *acpCost      `json:"cost"`
-	ToolCallID    string        `json:"toolCallId"`
-	Title         string        `json:"title"`
-	Kind          string        `json:"kind"`
-	Status        string        `json:"status"`
+	SessionUpdate string          `json:"sessionUpdate"`
+	Content       json.RawMessage `json:"content"`
+	Used          int             `json:"used"`
+	Size          int             `json:"size"`
+	Cost          *acpCost        `json:"cost"`
+	ToolCallID    string          `json:"toolCallId"`
+	Title         string          `json:"title"`
+	Kind          string          `json:"kind"`
+	Status        string          `json:"status"`
 }
 
 type acpTextBlock struct {
