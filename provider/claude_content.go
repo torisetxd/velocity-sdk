@@ -98,11 +98,6 @@ func replayClaudeTurns(prior []claudeTurn, tail []map[string]any) []map[string]a
 	return blocks
 }
 
-func conversationPrompt(messages []ChatMessage) (string, string) {
-	system, prior, tail := splitConversation(messages)
-	return system, plainBlockText(replayClaudeTurns(prior, tail))
-}
-
 func plainBlockText(blocks []map[string]any) string {
 	var text strings.Builder
 	for _, block := range blocks {

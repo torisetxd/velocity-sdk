@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 // The Agent Client Protocol is JSON-RPC 2.0 over stdio between a client and an
@@ -12,6 +13,7 @@ const (
 	acpProtocolVersion = 1
 
 	acpMethodInitialize = "initialize"
+	acpMethodResume     = "session/resume"
 	acpMethodNewSession = "session/new"
 	acpMethodPrompt     = "session/prompt"
 	acpMethodCancel     = "session/cancel"
@@ -74,15 +76,29 @@ type ACPPermissionOption struct {
 // an empty string to reject. It may block: the agent waits for the answer.
 type ACPApprover func(ctx context.Context, call ACPToolCall, options []ACPPermissionOption) string
 
+type acpMeta struct {
+	Antigravity struct {
+		SystemPrompt struct {
+			Append bool `json:"append"`
+		} `json:"systemPrompt"`
+	} `json:"antigravity"`
+}
+
 type acpInitializeResult struct {
+	AgentInfo struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"agentInfo"`
 	ProtocolVersion   int `json:"protocolVersion"`
 	AgentCapabilities struct {
-		LoadSession        bool `json:"loadSession"`
+		Meta               acpMeta `json:"_meta"`
+		LoadSession        bool    `json:"loadSession"`
 		PromptCapabilities struct {
 			Image           bool `json:"image"`
 			EmbeddedContext bool `json:"embeddedContext"`
 		} `json:"promptCapabilities"`
 		SessionCapabilities struct {
+			Resume       *struct{} `json:"resume"`
 			SystemPrompt *struct {
 				Mode map[string]json.RawMessage `json:"mode"`
 			} `json:"systemPrompt"`
@@ -92,27 +108,22 @@ type acpInitializeResult struct {
 			SSE  bool `json:"sse"`
 		} `json:"mcpCapabilities"`
 	} `json:"agentCapabilities"`
-	// Meta carries vendor extensions. Antigravity advertises its system prompt
-	// support here rather than in the standard capability block.
-	Meta struct {
-		Antigravity struct {
-			SystemPrompt struct {
-				Append bool `json:"append"`
-			} `json:"systemPrompt"`
-		} `json:"antigravity"`
-	} `json:"_meta"`
+	Meta        acpMeta `json:"_meta"`
 	AuthMethods []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"authMethods"`
 }
 
-// supportsSystemPrompt reports whether the agent accepts session-level
-// instructions, which is where Velocity's own prompt has to go.
+func (r acpInitializeResult) antigravity() bool {
+	return strings.Contains(strings.ToLower(r.AgentInfo.Name), "antigravity") || r.usesAppendMeta()
+}
+
+func (r acpInitializeResult) usesAppendMeta() bool {
+	return r.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append || r.Meta.Antigravity.SystemPrompt.Append
+}
+
 func (r acpInitializeResult) supportsSystemPrompt() bool {
-	if r.Meta.Antigravity.SystemPrompt.Append {
-		return true
-	}
 	prompt := r.AgentCapabilities.SessionCapabilities.SystemPrompt
 	if prompt == nil {
 		return false
@@ -122,16 +133,19 @@ func (r acpInitializeResult) supportsSystemPrompt() bool {
 }
 
 type acpConfigOption struct {
-	ID           string `json:"id"`
-	ConfigID     string `json:"configId"`
-	Name         string `json:"name"`
-	Category     string `json:"category"`
-	Type         string `json:"type"`
-	CurrentValue any    `json:"currentValue"`
-	Options      []struct {
-		Value string `json:"value"`
-		Name  string `json:"name"`
-	} `json:"options"`
+	ID           string      `json:"id"`
+	ConfigID     string      `json:"configId"`
+	Name         string      `json:"name"`
+	Category     string      `json:"category"`
+	Type         string      `json:"type"`
+	CurrentValue any         `json:"currentValue"`
+	Options      []acpChoice `json:"options"`
+}
+
+type acpChoice struct {
+	Value   string      `json:"value"`
+	Name    string      `json:"name"`
+	Options []acpChoice `json:"options"`
 }
 
 func (o acpConfigOption) key() string {
@@ -143,7 +157,7 @@ func (o acpConfigOption) key() string {
 
 func (o acpConfigOption) allows(value string) bool {
 	for _, option := range o.Options {
-		if option.Value == value {
+		if option.Value == value || (acpConfigOption{Options: option.Options}).allows(value) {
 			return true
 		}
 	}
@@ -151,6 +165,12 @@ func (o acpConfigOption) allows(value string) bool {
 }
 
 type acpNewSessionResult struct {
+	Models *struct {
+		Current   string `json:"currentModelId"`
+		Available []struct {
+			ID string `json:"modelId"`
+		} `json:"availableModels"`
+	} `json:"models"`
 	SessionID     string            `json:"sessionId"`
 	ConfigOptions []acpConfigOption `json:"configOptions"`
 }

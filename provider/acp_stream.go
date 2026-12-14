@@ -54,7 +54,7 @@ func (s *acpStream) Close() error {
 	return nil
 }
 
-func (s *acpStream) prompt(text string) {
+func (s *acpStream) prompt(blocks []map[string]any) {
 	defer func() {
 		s.mu.Lock()
 		s.finished = true
@@ -68,7 +68,7 @@ func (s *acpStream) prompt(text string) {
 
 	result, err := s.conn.call(s.ctx, acpMethodPrompt, map[string]any{
 		"sessionId": s.id,
-		"prompt":    []any{map[string]any{"type": "text", "text": text}},
+		"prompt":    blocks,
 	})
 	if err != nil {
 		if s.isClosed() || errors.Is(err, context.Canceled) {
