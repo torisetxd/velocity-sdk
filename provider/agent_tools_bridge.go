@@ -250,11 +250,15 @@ func (t *hostToolBridge) callResult(params json.RawMessage) map[string]any {
 	if arguments == "" || arguments == "null" {
 		arguments = "{}"
 	}
-	output := t.run(def.Function.Name, arguments)
+	result := t.run(def.Function.Name, arguments)
+	if content := mcpImageContent(result); content != nil {
+		return map[string]any{"content": content}
+	}
+	output := claudeAgentToolOutput(result)
 	return claudeAgentToolText(output, strings.HasPrefix(strings.TrimSpace(output), "tool error:"))
 }
 
-func (t *hostToolBridge) run(name, arguments string) (output string) {
+func (t *hostToolBridge) run(name, arguments string) (output any) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			output = fmt.Sprintf("tool error: %s panicked: %v", name, recovered)
@@ -263,7 +267,7 @@ func (t *hostToolBridge) run(name, arguments string) (output string) {
 	if err := t.ctx.Err(); err != nil {
 		return "tool error: run cancelled before the tool executed"
 	}
-	result := t.execute(t.ctx, ToolCall{
+	return t.execute(t.ctx, ToolCall{
 		ID:   "claude-agent-" + name,
 		Type: "function",
 		Function: ToolFunction{
@@ -271,7 +275,36 @@ func (t *hostToolBridge) run(name, arguments string) (output string) {
 			Arguments: arguments,
 		},
 	})
-	return claudeAgentToolOutput(result)
+}
+
+func mcpImageContent(result any) []map[string]any {
+	switch result.(type) {
+	case []map[string]any, []any:
+	default:
+		return nil
+	}
+	parts := normalizeMessageParts(result)
+	hasImage := false
+	for i, part := range parts {
+		switch part["type"] {
+		case "text":
+			continue
+		case "image_url", "image", "input_image":
+			source := claudeImageSource(part)
+			if source["type"] != "base64" {
+				parts[i] = claudeText("[image unavailable: expected inline image data]")
+			} else {
+				parts[i] = map[string]any{"type": "image", "mimeType": source["media_type"], "data": source["data"]}
+			}
+			hasImage = true
+		default:
+			parts[i] = claudeText(claudeAgentToolOutput(part))
+		}
+	}
+	if !hasImage {
+		return nil
+	}
+	return parts
 }
 
 func claudeAgentToolOutput(result any) string {

@@ -42,40 +42,30 @@ func NewClaudeAgentProvider(options ClaudeAgentOptions) Provider {
 }
 
 func (p *claudeAgentProvider) Capabilities() Capabilities {
-	return Capabilities{SupportsReasoning: true, SupportsToolCalls: true}
+	return Capabilities{SupportsReasoning: true, SupportsToolCalls: true, SupportsImages: true}
 }
 
 func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (ChatStream, error) {
-	systemPrompt, prompt := conversationPrompt(req.Messages)
-
+	systemPrompt, prior, tail := splitConversation(req.Messages)
 	var transcript *claudeTranscript
 	if path := claudeTranscriptFromContext(ctx); path != "" {
-		system, prior, tail := splitConversation(req.Messages)
-		if strings.TrimSpace(tail) == "" {
+		if len(tail) == 0 {
 			return nil, fmt.Errorf("claude agent: prompt is empty")
 		}
-		systemPrompt, prompt = system, tail
-		recorded := tail
 		var err error
 		transcript, err = openClaudeTranscript(path, prior)
 		if err != nil {
 			return nil, err
 		}
-		if !transcript.resumed {
-			if err := transcript.seed(prior); err != nil {
-				return nil, err
-			}
-			// Nothing is resumed, so the earlier turns have to travel with the prompt.
-			_, prompt = conversationPrompt(req.Messages)
-			recorded = tail
-		}
-		// The prompt itself never comes back on the stream, so record it here and
-		// let the run append the assistant side.
-		if err := transcript.appendPrompt(recorded); err != nil {
+		if transcript.resumed {
+			prior = nil
+		} else if err := transcript.seed(prior); err != nil {
 			return nil, err
 		}
+		transcript.pendingPrompt = tail
 	}
-	if strings.TrimSpace(prompt) == "" {
+	prompt := replayClaudeTurns(prior, tail)
+	if len(prompt) == 0 {
 		return nil, fmt.Errorf("claude agent: prompt is empty")
 	}
 
@@ -132,7 +122,10 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 	stream.cmd = cmd
 
 	go func() {
-		_, _ = io.WriteString(stdin, prompt)
+		_ = json.NewEncoder(stdin).Encode(map[string]any{
+			"type": "user", "session_id": "", "parent_tool_use_id": nil,
+			"message": claudeTurn{Role: "user", Content: prompt},
+		})
 		_ = stdin.Close()
 	}()
 	go stream.pump(runCtx, stdout)
@@ -145,6 +138,7 @@ func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (
 func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *hostToolBridge, definitions []ToolDef, transcript *claudeTranscript) ([]string, string, error) {
 	args := []string{
 		"--print",
+		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
@@ -236,131 +230,6 @@ func hostedAgentEnv() []string {
 	return out
 }
 
-// splitConversation separates the system prompt, every turn before the trailing
-// user message, and that trailing message. Providers that keep a session on disk
-// resume from it; the rest replay the earlier turns as text.
-func splitConversation(messages []ChatMessage) (string, []ChatMessage, string) {
-	system := make([]string, 0, 1)
-	turns := make([]ChatMessage, 0, len(messages))
-	for _, message := range messages {
-		role := strings.ToLower(strings.TrimSpace(message.Role))
-		switch role {
-		case "system", "developer":
-			if text := strings.TrimSpace(messageText(message.Content)); text != "" {
-				system = append(system, text)
-			}
-		default:
-			turns = append(turns, message)
-		}
-	}
-
-	turns = coalesceTurns(turns)
-	prior, tail := turns, ""
-	if count := len(turns); count > 0 && strings.EqualFold(strings.TrimSpace(turns[count-1].Role), "user") {
-		tail = strings.TrimSpace(messageText(turns[count-1].Content))
-		prior = turns[:count-1]
-	}
-	return strings.Join(system, "\n\n"), prior, tail
-}
-
-// coalesceTurns merges adjacent turns of the same role into one, since a
-// host may queue runtime notices right behind the user's message and only the
-// last user turn would otherwise be treated as the prompt.
-func coalesceTurns(turns []ChatMessage) []ChatMessage {
-	out := make([]ChatMessage, 0, len(turns))
-	for _, turn := range turns {
-		role := strings.ToLower(strings.TrimSpace(turn.Role))
-		text := strings.TrimSpace(messageText(turn.Content))
-		if text == "" {
-			continue
-		}
-		if count := len(out); count > 0 && strings.ToLower(strings.TrimSpace(out[count-1].Role)) == role && (role == "user" || role == "assistant") {
-			out[count-1].Content = strings.TrimSpace(messageText(out[count-1].Content)) + "\n\n" + text
-			continue
-		}
-		turn.Content = text
-		out = append(out, turn)
-	}
-	return out
-}
-
-// conversationPrompt renders the whole conversation as one prompt for providers
-// that keep no session of their own.
-func conversationPrompt(messages []ChatMessage) (string, string) {
-	system, prior, tail := splitConversation(messages)
-
-	blocks := make([]string, 0, len(prior))
-	for _, message := range prior {
-		role := strings.ToUpper(strings.TrimSpace(message.Role))
-		text := strings.TrimSpace(messageText(message.Content))
-		if role == "" || text == "" {
-			continue
-		}
-		blocks = append(blocks, role+":\n"+text)
-	}
-
-	transcript := strings.Join(blocks, "\n\n")
-	switch {
-	case transcript == "":
-		return system, tail
-	case tail == "":
-		return system, "Conversation so far:\n\n" + transcript
-	default:
-		return system, "Conversation so far:\n\n" + transcript + "\n\nUSER:\n" + tail
-	}
-}
-
-func messageText(content any) string {
-	switch value := content.(type) {
-	case nil:
-		return ""
-	case string:
-		return value
-	case []ChatMessage:
-		parts := make([]string, 0, len(value))
-		for _, message := range value {
-			if text := messageText(message.Content); text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	case []any:
-		parts := make([]string, 0, len(value))
-		for _, block := range value {
-			if text := contentBlockText(block); text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	default:
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			return fmt.Sprint(value)
-		}
-		return string(encoded)
-	}
-}
-
-func contentBlockText(block any) string {
-	if text, ok := block.(string); ok {
-		return text
-	}
-	fields, ok := block.(map[string]any)
-	if !ok {
-		return ""
-	}
-	kind, _ := fields["type"].(string)
-	switch kind {
-	case "", "text", "input_text", "output_text":
-		text, _ := fields["text"].(string)
-		return text
-	case "image", "image_url", "input_image":
-		return "[image attached]"
-	default:
-		return "[" + kind + " omitted]"
-	}
-}
-
 type claudeAgentStream struct {
 	events     chan StreamEvent
 	cmd        *exec.Cmd
@@ -423,7 +292,7 @@ func (s *claudeAgentStream) pump(ctx context.Context, stdout io.Reader) {
 
 	decoder := &claudeAgentDecoder{stream: s, ctx: ctx, transcript: s.transcript}
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64<<10), 8<<20)
+	scanner.Buffer(make([]byte, 0, 64<<10), 64<<20)
 	for scanner.Scan() {
 		if ctx.Err() != nil {
 			return

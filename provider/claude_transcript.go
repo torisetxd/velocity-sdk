@@ -66,13 +66,13 @@ type claudeTranscript struct {
 	resumed  bool
 	dirty    bool
 
-	pendingPrompt string
+	pendingPrompt []map[string]any
 }
 
 // openClaudeTranscript reads any existing transcript, drops duplicate records
 // (a Claude Code run may append its own copy), and decides whether it can be
 // resumed for the given prior conversation.
-func openClaudeTranscript(path string, prior []ChatMessage) (*claudeTranscript, error) {
+func openClaudeTranscript(path string, prior []claudeTurn) (*claudeTranscript, error) {
 	transcript := &claudeTranscript{
 		path:     path,
 		metaPath: path + claudeTranscriptMetaSuffix,
@@ -154,7 +154,7 @@ func readClaudeTranscript(path string) ([]claudeTranscriptRecord, error) {
 
 	records := make([]claudeTranscriptRecord, 0, 64)
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	scanner.Buffer(make([]byte, 0, 64<<10), 64<<20)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || !strings.HasPrefix(line, "{") {
@@ -190,27 +190,14 @@ func readClaudeTranscriptMeta(path string) (claudeTranscriptMeta, error) {
 	return meta, nil
 }
 
-// appendPrompt notes the user turn being answered by this run. It is written
-// only once the run starts replying: Claude Code reads the transcript when it
-// resumes, and a trailing user record with no reply makes it insert a
-// "No response requested." turn and then ask the same prompt again.
-func (t *claudeTranscript) appendPrompt(prompt string) error {
-	t.pendingPrompt = strings.TrimSpace(prompt)
-	return nil
-}
-
 // commitPrompt writes the noted prompt, if any, ahead of the run's own records.
 func (t *claudeTranscript) commitPrompt() error {
 	prompt := t.pendingPrompt
-	t.pendingPrompt = ""
-	if prompt == "" {
+	t.pendingPrompt = nil
+	if len(prompt) == 0 {
 		return nil
 	}
-	content, err := json.Marshal([]map[string]any{{"type": "text", "text": prompt}})
-	if err != nil {
-		return fmt.Errorf("claude agent: %w", err)
-	}
-	payload, err := json.Marshal(map[string]any{"role": "user", "content": json.RawMessage(content)})
+	payload, err := json.Marshal(claudeTurn{Role: "user", Content: prompt})
 	if err != nil {
 		return fmt.Errorf("claude agent: %w", err)
 	}
@@ -221,9 +208,9 @@ func (t *claudeTranscript) commitPrompt() error {
 	return t.write(line)
 }
 
-// seed rewrites the transcript from the host's history, keeping only the text of
+// seed rewrites the transcript from the host's history, keeping text and images from
 // each turn: nothing captured earlier survives, so neither do tool pairs.
-func (t *claudeTranscript) seed(prior []ChatMessage) error {
+func (t *claudeTranscript) seed(prior []claudeTurn) error {
 	t.session = uuid.NewString()
 	t.records = nil
 	t.uuids = map[string]bool{}
@@ -235,15 +222,7 @@ func (t *claudeTranscript) seed(prior []ChatMessage) error {
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		text := strings.TrimSpace(messageText(message.Content))
-		if text == "" {
-			continue
-		}
-		content, err := json.Marshal([]map[string]any{{"type": "text", "text": text}})
-		if err != nil {
-			return fmt.Errorf("claude agent: %w", err)
-		}
-		payload, err := json.Marshal(map[string]any{"role": role, "content": json.RawMessage(content)})
+		payload, err := json.Marshal(message)
 		if err != nil {
 			return fmt.Errorf("claude agent: %w", err)
 		}
@@ -353,14 +332,14 @@ func (t *claudeTranscript) writeMeta() error {
 
 // claudeMessagesDigest fingerprints the conversation the host replayed, so a
 // transcript is only resumed when it still describes the same history.
-func claudeMessagesDigest(messages []ChatMessage) string {
+func claudeMessagesDigest(messages []claudeTurn) string {
 	parts := make([]string, 0, len(messages))
 	for _, message := range messages {
 		role := strings.ToLower(strings.TrimSpace(message.Role))
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		text := claudeDigestText(messageText(message.Content))
+		text := claudeContentDigest(message.Content)
 		if text == "" {
 			continue
 		}
@@ -381,7 +360,7 @@ func claudeRecordsDigest(records []claudeTranscriptRecord) string {
 		if err := json.Unmarshal(record.Message, &message); err != nil {
 			continue
 		}
-		text := claudeTranscriptText(message.Content)
+		text := claudeContentDigest(normalizeMessageParts(decodeClaudeContent(message.Content)))
 		if text == "" {
 			continue
 		}
@@ -390,26 +369,16 @@ func claudeRecordsDigest(records []claudeTranscriptRecord) string {
 	return claudeDigest(parts)
 }
 
-// claudeTranscriptText keeps only the readable text of a recorded message:
-// thinking blocks carry no text for comparison and tool blocks never do.
-func claudeTranscriptText(raw json.RawMessage) string {
-	content := decodeClaudeContent(raw)
-	blocks, ok := content.([]any)
-	if !ok {
-		return claudeDigestText(messageText(content))
-	}
-	parts := make([]string, 0, len(blocks))
+func claudeContentDigest(blocks []map[string]any) string {
+	var parts []string
 	for _, block := range blocks {
-		fields, ok := block.(map[string]any)
-		if !ok {
-			continue
-		}
-		if kind, _ := fields["type"].(string); kind != "text" && kind != "input_text" && kind != "output_text" {
-			continue
-		}
-		text, _ := fields["text"].(string)
-		if trimmed := claudeDigestText(text); trimmed != "" {
-			parts = append(parts, trimmed)
+		switch block["type"] {
+		case "text", "input_text", "output_text":
+			text, _ := block["text"].(string)
+			parts = append(parts, text)
+		case "image":
+			source, _ := json.Marshal(block["source"])
+			parts = append(parts, fmt.Sprintf("[image:%x]", sha256.Sum256(source)))
 		}
 	}
 	return claudeDigestText(strings.Join(parts, " "))
