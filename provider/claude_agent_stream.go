@@ -20,10 +20,11 @@ func (u *claudeAgentUsage) toTokenUsage(cost float64) *TokenUsage {
 	if u == nil {
 		return nil
 	}
+	input := u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
 	return &TokenUsage{
-		InputTokens:      u.InputTokens,
+		InputTokens:      input,
 		OutputTokens:     u.OutputTokens,
-		TotalTokens:      u.InputTokens + u.OutputTokens,
+		TotalTokens:      input + u.OutputTokens,
 		CachedTokens:     u.CacheReadInputTokens,
 		CacheWriteTokens: u.CacheCreationInputTokens,
 		Cost:             cost,
