@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"slices"
 
 	vcontext "velocitylabs.cc/sdk/context"
 	"velocitylabs.cc/sdk/provider"
@@ -108,12 +109,21 @@ func (j *compressionJob) take(ctx context.Context, history []Event, wait bool) (
 	tail := history[j.cut:]
 	if len(tail) > 0 {
 		extra := vcontext.EstimateTokens(tail)
-		status.CompressedTokens += extra
 		status.OriginalTokens += extra
+		tail = CloneEvents(tail)
+		for i := len(tail) - 1; i >= 0; i-- {
+			if tail[i].Kind == EventKindTool {
+				notice := InternalEvent("<internal_context>\nThe session was compacted in the background while these tools ran. Some file contents may no longer be in context. Re-read any missing files as needed.\n</internal_context>")
+				tail = slices.Insert(tail, i+1, notice)
+				extra += vcontext.EstimateTokens([]Event{notice})
+				break
+			}
+		}
+		status.CompressedTokens += extra
 		if i := vcontext.LastBoundaryIndex(status.History); i >= 0 && status.History[i].CompressionData != nil {
 			status.History[i].CompressionData.ReplayedEvents = len(tail)
 		}
-		status.History = append(status.History, CloneEvents(tail)...)
+		status.History = append(status.History, tail...)
 	}
 	return status, true
 }
