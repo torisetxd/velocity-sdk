@@ -350,6 +350,14 @@ func claudeMessagesDigest(messages []claudeTurn) string {
 
 func claudeRecordsDigest(records []claudeTranscriptRecord) string {
 	parts := make([]string, 0, len(records))
+	// The host concatenates streamed assistant text across tool calls into one reply.
+	var reply strings.Builder
+	flushReply := func() {
+		if text := claudeDigestText(reply.String()); text != "" {
+			parts = append(parts, "assistant:"+text)
+		}
+		reply.Reset()
+	}
 	for _, record := range records {
 		if record.Type != "user" && record.Type != "assistant" {
 			continue
@@ -360,12 +368,22 @@ func claudeRecordsDigest(records []claudeTranscriptRecord) string {
 		if err := json.Unmarshal(record.Message, &message); err != nil {
 			continue
 		}
-		text := claudeContentDigest(normalizeMessageParts(decodeClaudeContent(message.Content)))
-		if text == "" {
+		blocks := normalizeMessageParts(decodeClaudeContent(message.Content))
+		if record.Type == "assistant" {
+			for _, block := range blocks {
+				if block["type"] == "text" {
+					text, _ := block["text"].(string)
+					reply.WriteString(text)
+				}
+			}
 			continue
 		}
-		parts = append(parts, record.Type+":"+text)
+		if text := claudeContentDigest(blocks); text != "" {
+			flushReply()
+			parts = append(parts, "user:"+text)
+		}
 	}
+	flushReply()
 	return claudeDigest(parts)
 }
 

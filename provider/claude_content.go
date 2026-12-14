@@ -84,7 +84,12 @@ func replayClaudeTurns(prior []claudeTurn, tail []map[string]any) []map[string]a
 	blocks := []map[string]any{claudeText("Conversation so far:")}
 	for _, turn := range prior {
 		blocks = append(blocks, claudeText("\n\n"+strings.ToUpper(turn.Role)+":\n"))
-		blocks = append(blocks, turn.Content...)
+		for _, block := range turn.Content {
+			if block["type"] == "image" {
+				block = claudeText("[previous image omitted]")
+			}
+			blocks = append(blocks, block)
+		}
 	}
 	if len(tail) > 0 {
 		blocks = append(blocks, claudeText("\n\nUSER:\n"))
