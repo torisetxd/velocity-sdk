@@ -79,7 +79,7 @@ func CompressConversation(ctx stdctx.Context, p provider.Provider, model ModelRe
 		TurnID:         uuid.New().String(),
 	}
 
-	stream, err := p.StreamChat(ctx, req)
+	stream, err := p.StreamChat(provider.WithoutHostedSession(ctx), req)
 	if err != nil {
 		return CompressionResult{}, err
 	}

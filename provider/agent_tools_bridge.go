@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -41,9 +42,14 @@ func AgentToolBridgeFromContext(ctx context.Context) (AgentToolBridge, bool) {
 }
 
 // hostToolBridge serves the host's tools to a hosted agent over a loopback MCP
-// endpoint for the lifetime of a single run. Every hosted provider reaches the
+// endpoint. Only the active turn may execute calls. Every hosted provider reaches the
 // host's tools this way.
 type hostToolBridge struct {
+	mu     sync.Mutex
+	calls  sync.WaitGroup
+	ready  chan struct{}
+	listed sync.Once
+
 	ctx      context.Context
 	defs     []ToolDef
 	byName   map[string]ToolDef
@@ -84,6 +90,7 @@ func startHostToolBridge(ctx context.Context, defs []ToolDef, execute func(conte
 
 	tools := &hostToolBridge{
 		ctx:      ctx,
+		ready:    make(chan struct{}),
 		defs:     unique,
 		byName:   byName,
 		execute:  execute,
@@ -190,6 +197,7 @@ func (t *hostToolBridge) handle(w http.ResponseWriter, r *http.Request) {
 		t.writeResult(w, request.ID, t.initializeResult(request.Params))
 	case "tools/list":
 		t.writeResult(w, request.ID, t.listResult())
+		t.listed.Do(func() { close(t.ready) })
 	case "tools/call":
 		t.writeResult(w, request.ID, t.callResult(request.Params))
 	case "ping":
@@ -258,16 +266,33 @@ func (t *hostToolBridge) callResult(params json.RawMessage) map[string]any {
 	return claudeAgentToolText(output, strings.HasPrefix(strings.TrimSpace(output), "tool error:"))
 }
 
+func (t *hostToolBridge) bind(ctx context.Context, execute func(context.Context, ToolCall) any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ctx, t.execute = ctx, execute
+}
+
+func (t *hostToolBridge) unbind() {
+	t.bind(nil, nil)
+	t.calls.Wait()
+}
+
 func (t *hostToolBridge) run(name, arguments string) (output any) {
+	t.mu.Lock()
+	ctx, execute := t.ctx, t.execute
+	if ctx == nil || ctx.Err() != nil || execute == nil {
+		t.mu.Unlock()
+		return "tool error: no active Velocity turn"
+	}
+	t.calls.Add(1)
+	t.mu.Unlock()
+	defer t.calls.Done()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			output = fmt.Sprintf("tool error: %s panicked: %v", name, recovered)
 		}
 	}()
-	if err := t.ctx.Err(); err != nil {
-		return "tool error: run cancelled before the tool executed"
-	}
-	return t.execute(t.ctx, ToolCall{
+	return execute(ctx, ToolCall{
 		ID:   "claude-agent-" + name,
 		Type: "function",
 		Function: ToolFunction{
