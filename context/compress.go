@@ -569,7 +569,9 @@ func formatContentForCompression(content any) string {
 }
 
 func compressionUserRequest(retainFiles bool) string {
-	prompt := `This is a context-compression handoff. After you respond, ALL prior conversation context will be discarded and unavailable. Your response is the only context the next continuation will have, so it is REQUIRED to preserve EVERYTHING relevant to continuing the work accurately. Do not omit details just to be concise.
+	prompt := `This is a context-compression handoff. After you respond, all prior tool calls, tool outputs, reasoning, and earlier compressed context will be discarded and unavailable. A transcript of prior user and assistant messages is carried over automatically below your summary (individual messages over 5,000 characters are truncated).
+
+Do NOT reproduce, paraphrase at length, or carry over the user/assistant transcript verbatim or equivalent — that is already included automatically. Focus on distilling critical details, decisions, and findings from tool calls, outputs, and long/truncated messages so nothing required to continue accurately is lost.
 
 You are NOT allowed to make tool calls. Do not attempt to use tools, request tools, or continue the task. Return only the complete compression response now.
 
@@ -581,9 +583,9 @@ Capture:
 - decisions and rationale (architecture, approach, tradeoffs)
 - requirements, constraints, gotchas, unresolved issues, and anything that could block continuation
 - attempts that failed or were abandoned, and why, so they are not repeated
-- relevant commands, configuration, outputs, and other details needed to resume without the prior context
+- relevant commands, configuration, outputs, and other details from tool runs needed to resume without the prior context
 
-Write the response so another session can pick up exactly where we are without asking for information already present in the conversation. Be exhaustive about relevant details and specific; remove only irrelevant noise. Use clear structure where helpful.`
+Write the response so the continuation can pick up exactly where we are without re-running work or asking for information already established. Be specific and thorough about critical details that would otherwise be lost, without repeating the user/assistant conversation itself. Use clear structure where helpful.`
 	if !retainFiles {
 		return prompt
 	}
