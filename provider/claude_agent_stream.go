@@ -10,6 +10,10 @@ import (
 )
 
 type claudeAgentUsage struct {
+	CacheCreation struct {
+		Short int `json:"ephemeral_5m_input_tokens"`
+		Long  int `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
 	InputTokens              int `json:"input_tokens"`
 	OutputTokens             int `json:"output_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
@@ -98,6 +102,8 @@ type claudeAgentDecoder struct {
 	sawThinking    bool
 	reply          strings.Builder
 	started        time.Time
+	latest         *TokenUsage
+	expires        time.Time
 	emitted        bool
 	rateLimit      *claudeAgentRateLimit
 	assistantError string
@@ -205,6 +211,13 @@ func (d *claudeAgentDecoder) decodeStreamEvent(raw json.RawMessage) {
 			d.sawThinking = true
 			d.emit(StreamEvent{Reasoning: event.Delta.Thinking})
 		}
+	case "message_delta":
+		var usage claudeAgentUsage
+		if d.latest != nil && json.Unmarshal(event.Usage, &usage) == nil {
+			d.latest.OutputTokens = usage.OutputTokens
+			d.latest.TotalTokens = d.latest.InputTokens + d.latest.OutputTokens
+			d.emit(StreamEvent{TotalTokens: d.latest.TotalTokens})
+		}
 	case "message_start":
 		d.sawDelta, d.sawThinking = false, false
 		d.started = time.Now()
@@ -214,9 +227,9 @@ func (d *claudeAgentDecoder) decodeStreamEvent(raw json.RawMessage) {
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(raw, &payload); err == nil && payload.Message.Usage != nil {
-			if usage := payload.Message.Usage.toTokenUsage(0); usage != nil {
-				d.emit(StreamEvent{Usage: usage, TotalTokens: usage.TotalTokens})
-			}
+			d.latest = payload.Message.Usage.toTokenUsage(0)
+			d.observeCache(payload.Message.Usage)
+			d.emit(StreamEvent{TotalTokens: d.latest.TotalTokens})
 		}
 	}
 }
@@ -257,6 +270,18 @@ func (d *claudeAgentDecoder) decodeRateLimit(_ json.RawMessage, raw []byte) {
 	d.rateLimit = payload.RateLimitInfo
 }
 
+func (d *claudeAgentDecoder) observeCache(usage *claudeAgentUsage) {
+	if usage == nil {
+		return
+	}
+	switch {
+	case usage.CacheCreation.Long > 0:
+		d.expires = d.started.Add(time.Hour)
+	case usage.CacheCreation.Short > 0:
+		d.expires = d.started.Add(5 * time.Minute)
+	}
+}
+
 func (d *claudeAgentDecoder) decodeResult(raw []byte) {
 	var result claudeAgentResult
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -264,8 +289,24 @@ func (d *claudeAgentDecoder) decodeResult(raw []byte) {
 	}
 	d.sawResult = true
 
-	if usage := result.Usage.toTokenUsage(result.TotalCostUSD); usage != nil {
-		d.emit(StreamEvent{Usage: usage, TotalTokens: usage.TotalTokens})
+	// The result sums multiple tool rounds. It is the billed usage, not the context size.
+	usage := result.Usage.toTokenUsage(result.TotalCostUSD)
+	if usage == nil {
+		usage = d.latest
+	}
+	if usage != nil {
+		total := usage.TotalTokens
+		if d.latest != nil {
+			total = d.latest.TotalTokens
+		}
+		event := StreamEvent{Usage: usage, TotalTokens: total}
+		if d.expires.IsZero() {
+			d.observeCache(result.Usage)
+		}
+		if !d.expires.IsZero() {
+			event.ProviderMeta = map[string]any{"claude_cache_expires_at": d.expires.UTC().Format(time.RFC3339)}
+		}
+		d.emit(event)
 	}
 
 	text := strings.TrimSpace(result.Result)
