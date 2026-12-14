@@ -95,6 +95,9 @@ type claudeAgentDecoder struct {
 	ctx            context.Context
 	sawResult      bool
 	sawDelta       bool
+	sawThinking    bool
+	reply          strings.Builder
+	started        time.Time
 	emitted        bool
 	rateLimit      *claudeAgentRateLimit
 	assistantError string
@@ -103,6 +106,7 @@ type claudeAgentDecoder struct {
 func (d *claudeAgentDecoder) emit(event StreamEvent) bool {
 	select {
 	case d.stream.events <- event:
+		d.reply.WriteString(event.Content)
 		return true
 	case <-d.ctx.Done():
 		return false
@@ -151,7 +155,7 @@ func (d *claudeAgentDecoder) decodeSession(envelope claudeAgentEnvelope) {
 	}
 	d.transcript.cwd = envelope.Cwd
 	d.transcript.version = envelope.Version
-	if d.transcript.session == "" {
+	if envelope.SessionID != "" && !d.transcript.resumed {
 		d.transcript.session = envelope.SessionID
 	}
 }
@@ -173,11 +177,7 @@ func (d *claudeAgentDecoder) record(envelope claudeAgentEnvelope) {
 	if err := transcript.commitPrompt(); err != nil {
 		return
 	}
-	line, err := transcript.append(envelope.Type, envelope.Message, envelope.UUID, envelope.Timestamp)
-	if err != nil {
-		return
-	}
-	_ = transcript.write(line)
+	transcript.append(envelope.Type, envelope.Message, envelope.UUID, envelope.Timestamp)
 }
 
 func (d *claudeAgentDecoder) decodeStreamEvent(raw json.RawMessage) {
@@ -202,10 +202,12 @@ func (d *claudeAgentDecoder) decodeStreamEvent(raw json.RawMessage) {
 			if event.Delta.Thinking == "" {
 				return
 			}
-			d.sawDelta = true
+			d.sawThinking = true
 			d.emit(StreamEvent{Reasoning: event.Delta.Thinking})
 		}
 	case "message_start":
+		d.sawDelta, d.sawThinking = false, false
+		d.started = time.Now()
 		var payload struct {
 			Message struct {
 				Usage *claudeAgentUsage `json:"usage"`
@@ -220,7 +222,7 @@ func (d *claudeAgentDecoder) decodeStreamEvent(raw json.RawMessage) {
 }
 
 func (d *claudeAgentDecoder) decodeAssistant(raw json.RawMessage) {
-	if len(raw) == 0 || d.sawDelta {
+	if len(raw) == 0 {
 		return
 	}
 	var message claudeAgentMessage
@@ -233,12 +235,12 @@ func (d *claudeAgentDecoder) decodeAssistant(raw json.RawMessage) {
 	for _, block := range message.Content {
 		switch block.Type {
 		case "text":
-			if block.Text != "" {
+			if !d.sawDelta && block.Text != "" {
 				d.emitted = true
 				d.emit(StreamEvent{Content: block.Text})
 			}
 		case "thinking":
-			if block.Thinking != "" {
+			if !d.sawThinking && block.Thinking != "" {
 				d.emit(StreamEvent{Reasoning: block.Thinking})
 			}
 		}

@@ -1,14 +1,9 @@
 package provider
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -47,88 +42,52 @@ func (p *claudeAgentProvider) Capabilities() Capabilities {
 
 func (p *claudeAgentProvider) StreamChat(ctx context.Context, req ChatRequest) (ChatStream, error) {
 	systemPrompt, prior, tail := splitConversation(req.Messages)
-	var transcript *claudeTranscript
-	if path := claudeTranscriptFromContext(ctx); path != "" {
-		if len(tail) == 0 {
-			return nil, fmt.Errorf("claude agent: prompt is empty")
-		}
-		var err error
-		transcript, err = openClaudeTranscript(path, prior)
-		if err != nil {
-			return nil, err
-		}
-		if transcript.resumed {
-			prior = nil
-		} else if err := transcript.seed(prior); err != nil {
-			return nil, err
-		}
-		transcript.pendingPrompt = tail
-	}
-	prompt := replayClaudeTurns(prior, tail)
-	if len(prompt) == 0 {
+	if len(tail) == 0 {
 		return nil, fmt.Errorf("claude agent: prompt is empty")
 	}
-
-	bridge, hasBridge := AgentToolBridgeFromContext(ctx)
-	var definitions []ToolDef
-	if hasBridge && bridge.Definitions != nil {
-		definitions = bridge.Definitions(ctx)
+	if !claudeImagesFit(nil, tail) {
+		return nil, fmt.Errorf("claude agent: too many or too large images; reduce current attachments")
 	}
-
-	runCtx, cancel := context.WithCancel(ctx)
-	stream := &claudeAgentStream{events: make(chan StreamEvent, 64), cancel: cancel, transcript: transcript}
-
-	if len(definitions) > 0 && bridge.Execute != nil {
-		tools, err := startHostToolBridge(runCtx, definitions, bridge.Execute)
+	l, err := acquireHosted(ctx, "claude", []string{p.command}, req, systemPrompt)
+	if err != nil {
+		return nil, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			l.release(false)
+		}
+	}()
+	t, err := openClaudeTranscript(l, prior, tail)
+	if err != nil {
+		return nil, err
+	}
+	process, _ := l.runtime.(*claudeProcess)
+	if process != nil && !process.matches(t) {
+		l.reset()
+		process = nil
+	}
+	prompt := tail
+	if t == nil || !t.resumed {
+		prompt = replayClaudeTurns(prior, tail)
+	}
+	if t != nil {
+		t.pendingPrompt = prompt
+	}
+	if err := l.prepareTools(); err != nil {
+		return nil, err
+	}
+	if process == nil {
+		process, err = startClaude(p.command, req, systemPrompt, l, t)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
-		stream.tools = tools
+		l.runtime = process
 	}
-
-	args, systemFile, err := claudeAgentArgs(req, systemPrompt, stream.tools, definitions, transcript)
-	if err != nil {
-		stream.Close()
-		return nil, err
-	}
-	stream.systemFile = systemFile
-
-	cmd := exec.Command(p.command, args...)
-	cmd.Dir, err = os.Getwd()
-	if err != nil {
-		stream.Close()
-		return nil, err
-	}
-	cmd.Env = hostedAgentEnv()
-	stderr := &boundedWriter{limit: 8 << 10}
-	cmd.Stderr = stderr
-	stream.stderr = stderr
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		stream.Close()
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		stream.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		stream.Close()
-		return nil, fmt.Errorf("claude agent: start %s: %w", p.command, err)
-	}
-	stream.cmd = cmd
-
-	go func() {
-		_ = json.NewEncoder(stdin).Encode(map[string]any{
-			"type": "user", "session_id": "", "parent_tool_use_id": nil,
-			"message": claudeTurn{Role: "user", Content: prompt},
-		})
-		_ = stdin.Close()
-	}()
-	go stream.pump(runCtx, stdout)
+	runCtx, cancel := context.WithCancel(ctx)
+	stream := &claudeAgentStream{events: make(chan StreamEvent, 64), cancel: cancel, done: make(chan struct{})}
+	ready = true
+	go stream.pump(runCtx, process, l, t, prompt, prior, tail)
 	return stream, nil
 }
 
@@ -144,11 +103,10 @@ func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *hostToolBridge
 		"--include-partial-messages",
 		"--setting-sources", "",
 		"--tools", "",
+		"--strict-mcp-config",
 	}
 	if transcript == nil {
 		args = append(args, "--no-session-persistence")
-	} else if transcript.resumed {
-		args = append(args, "--resume", transcript.path)
 	}
 	if model := strings.TrimSpace(req.Model); model != "" {
 		args = append(args, "--model", model)
@@ -177,7 +135,7 @@ func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *hostToolBridge
 		if err != nil {
 			return nil, systemFile, err
 		}
-		args = append(args, "--strict-mcp-config", "--mcp-config", config)
+		args = append(args, "--mcp-config", config)
 		allowed := make([]string, 0, len(definitions))
 		for _, def := range definitions {
 			allowed = append(allowed, tools.ToolName(def.Function.Name))
@@ -189,9 +147,6 @@ func claudeAgentArgs(req ChatRequest, systemPrompt string, tools *hostToolBridge
 	return args, systemFile, nil
 }
 
-// claudeAgentEffort reads the reasoning effort from the request body. Claude
-// Code takes it as a session flag, and every run here is a fresh session, so a
-// host can switch effort between turns without disturbing anything cached.
 func claudeAgentEffort(extraBody map[string]any) string {
 	effort, _ := extraBody["effort"].(string)
 	return strings.TrimSpace(effort)
@@ -228,104 +183,6 @@ func hostedAgentEnv() []string {
 		out = append(out, entry)
 	}
 	return out
-}
-
-type claudeAgentStream struct {
-	events     chan StreamEvent
-	cmd        *exec.Cmd
-	tools      *hostToolBridge
-	transcript *claudeTranscript
-	cancel     context.CancelFunc
-	systemFile string
-	stderr     *boundedWriter
-
-	closeOnce sync.Once
-	mu        sync.Mutex
-	err       error
-}
-
-func (s *claudeAgentStream) Recv() (StreamEvent, error) {
-	event, ok := <-s.events
-	if !ok {
-		return StreamEvent{}, s.failure()
-	}
-	return event, nil
-}
-
-func (s *claudeAgentStream) Close() error {
-	s.closeOnce.Do(func() {
-		s.cancel()
-		if s.cmd != nil && s.cmd.Process != nil {
-			_ = s.cmd.Process.Kill()
-			_ = s.cmd.Wait()
-		}
-		if s.tools != nil {
-			_ = s.tools.Close()
-		}
-		if s.systemFile != "" {
-			_ = os.RemoveAll(filepath.Dir(s.systemFile))
-		}
-	})
-	return nil
-}
-
-func (s *claudeAgentStream) failure() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err != nil {
-		return s.err
-	}
-	return io.EOF
-}
-
-func (s *claudeAgentStream) setError(err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err == nil {
-		s.err = err
-	}
-}
-
-func (s *claudeAgentStream) pump(ctx context.Context, stdout io.Reader) {
-	defer close(s.events)
-	defer s.Close()
-
-	decoder := &claudeAgentDecoder{stream: s, ctx: ctx, transcript: s.transcript}
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64<<10), 64<<20)
-	for scanner.Scan() {
-		if ctx.Err() != nil {
-			return
-		}
-		decoder.decodeLine(scanner.Bytes())
-	}
-	if err := scanner.Err(); err != nil {
-		if ctx.Err() == nil {
-			s.setError(fmt.Errorf("claude agent: read output: %w", err))
-		}
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	waitErr := s.cmd.Wait()
-	if s.transcript != nil {
-		if err := s.transcript.flush(); err != nil && decoder.sawResult {
-			s.setError(err)
-		}
-	}
-	if decoder.sawResult {
-		return
-	}
-	if detail := strings.TrimSpace(s.stderr.String()); detail != "" {
-		s.setError(fmt.Errorf("claude agent: %s", detail))
-		return
-	}
-	if waitErr != nil {
-		s.setError(fmt.Errorf("claude agent: %w", waitErr))
-		return
-	}
-	s.setError(errors.New("claude agent: the Claude Code CLI produced no result"))
 }
 
 type boundedWriter struct {

@@ -1,14 +1,13 @@
 package provider
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -35,9 +34,15 @@ func claudeTranscriptFromContext(ctx context.Context) string {
 	return strings.TrimSpace(path)
 }
 
+type claudeCheckpoint struct {
+	History string `json:"history"`
+	Count   int    `json:"count"`
+}
+
 type claudeTranscriptMeta struct {
-	SessionID   string `json:"sessionId"`
-	HistoryHash string `json:"historyHash"`
+	Scope       string             `json:"scope"`
+	Digest      string             `json:"digest"`
+	Checkpoints []claudeCheckpoint `json:"checkpoints"`
 }
 
 type claudeTranscriptRecord struct {
@@ -64,130 +69,83 @@ type claudeTranscript struct {
 	cwd      string
 	version  string
 	resumed  bool
-	dirty    bool
+	meta     claudeTranscriptMeta
 
 	pendingPrompt []map[string]any
 }
 
-// openClaudeTranscript reads any existing transcript, drops duplicate records
-// (a Claude Code run may append its own copy), and decides whether it can be
-// resumed for the given prior conversation.
-func openClaudeTranscript(path string, prior []claudeTurn) (*claudeTranscript, error) {
-	transcript := &claudeTranscript{
-		path:     path,
-		metaPath: path + claudeTranscriptMetaSuffix,
-		uuids:    make(map[string]bool),
+// Only a committed prefix can be resumed. Failed and interrupted turns never
+// replace the last known-good checkpoint, including on a rewind.
+func openClaudeTranscript(l *hostedLease, prior []claudeTurn, tail []map[string]any) (*claudeTranscript, error) {
+	if l.path == "" {
+		return nil, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("claude agent: %w", err)
-	}
-
-	records, err := readClaudeTranscript(path)
-	if err != nil {
-		return nil, err
-	}
-	deduped := make([]claudeTranscriptRecord, 0, len(records))
-	for _, record := range records {
-		if record.UUID != "" {
-			if transcript.uuids[record.UUID] {
-				transcript.dirty = true
-				continue
-			}
-			transcript.uuids[record.UUID] = true
-		}
-		deduped = append(deduped, record)
-	}
-	transcript.records = deduped
-	if len(deduped) > 0 {
-		if last := deduped[len(deduped)-1]; last.UUID != "" {
-			transcript.lastUUID = last.UUID
-		}
-		if session := strings.TrimSpace(deduped[len(deduped)-1].SessionID); session != "" {
-			transcript.session = session
-		}
-		if cwd := strings.TrimSpace(deduped[len(deduped)-1].Cwd); cwd != "" {
-			transcript.cwd = cwd
-		}
-	}
-
-	// A turn that failed after recording its prompt leaves a trailing user record
-	// with no reply behind it; drop it so the history still lines up.
-	for len(deduped) > 0 {
-		last := deduped[len(deduped)-1]
-		if last.Type != "user" || claudeMessageHasToolResult(last.Message) {
-			break
-		}
-		deduped = deduped[:len(deduped)-1]
-		transcript.dirty = true
-	}
-	transcript.records = deduped
-	if len(deduped) > 0 {
-		transcript.lastUUID = deduped[len(deduped)-1].UUID
-	}
-
-	if len(deduped) == 0 {
-		return transcript, nil
-	}
-
-	meta, err := readClaudeTranscriptMeta(transcript.metaPath)
-	if err != nil {
-		return nil, err
-	}
-	if meta.SessionID != "" {
-		transcript.session = meta.SessionID
-	}
-	transcript.resumed = meta.HistoryHash != "" &&
-		meta.HistoryHash == claudeMessagesDigest(prior) &&
-		transcript.session != ""
-	return transcript, nil
-}
-
-func readClaudeTranscript(path string) ([]claudeTranscriptRecord, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("claude agent: read transcript: %w", err)
-	}
-	defer file.Close()
-
-	records := make([]claudeTranscriptRecord, 0, 64)
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64<<10), 64<<20)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var record claudeTranscriptRecord
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			continue
-		}
-		if record.Type != "user" && record.Type != "assistant" {
-			continue
-		}
-		records = append(records, record)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("claude agent: read transcript: %w", err)
-	}
-	return records, nil
-}
-
-func readClaudeTranscriptMeta(path string) (claudeTranscriptMeta, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return claudeTranscriptMeta{}, nil
-		}
-		return claudeTranscriptMeta{}, fmt.Errorf("claude agent: read transcript meta: %w", err)
+	fresh := &claudeTranscript{path: l.path, metaPath: l.path + claudeTranscriptMetaSuffix, session: uuid.NewString(), uuids: map[string]bool{}, meta: claudeTranscriptMeta{Scope: l.scope}}
+	if len(prior) == 0 {
+		return fresh, nil
 	}
 	var meta claudeTranscriptMeta
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		return claudeTranscriptMeta{}, nil
+	raw, err := os.ReadFile(fresh.metaPath)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
 	}
-	return meta, nil
+	if json.Unmarshal(raw, &meta) != nil || meta.Scope != l.scope {
+		return fresh, nil
+	}
+	history := claudeMessagesDigest(prior)
+	for i := len(meta.Checkpoints) - 1; i >= 0; i-- {
+		checkpoint := meta.Checkpoints[i]
+		if checkpoint.History != history || checkpoint.Count <= 0 {
+			continue
+		}
+		data, err := os.ReadFile(l.path)
+		if os.IsNotExist(err) {
+			return fresh, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if fmt.Sprintf("%x", sha256.Sum256(data)) != meta.Digest {
+			return fresh, nil
+		}
+		lines := bytes.Split(bytes.TrimSpace(data), []byte{'\n'})
+		if checkpoint.Count > len(lines) {
+			return fresh, nil
+		}
+		t := *fresh
+		t.meta = meta
+		t.meta.Checkpoints = meta.Checkpoints[:i+1]
+		t.uuids = map[string]bool{}
+		for _, line := range lines[:checkpoint.Count] {
+			var record claudeTranscriptRecord
+			if json.Unmarshal(line, &record) != nil || record.UUID == "" || record.SessionID == "" {
+				return fresh, nil
+			}
+			t.records = append(t.records, record)
+			t.uuids[record.UUID] = true
+			t.session = record.SessionID
+			t.lastUUID = record.UUID
+			t.cwd = record.Cwd
+			t.version = record.Version
+		}
+		if !claudeImagesFit(t.records, tail) {
+			return fresh, nil
+		}
+		t.resumed = true
+		return &t, nil
+	}
+	return fresh, nil
+}
+
+func (t *claudeTranscript) encode() ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, record := range t.records {
+		if err := enc.Encode(record); err != nil {
+			return nil, err
+		}
+	}
+	return buf.Bytes(), nil
 }
 
 // commitPrompt writes the noted prompt, if any, ahead of the run's own records.
@@ -201,42 +159,14 @@ func (t *claudeTranscript) commitPrompt() error {
 	if err != nil {
 		return fmt.Errorf("claude agent: %w", err)
 	}
-	line, err := t.append("user", payload, "", "")
-	if err != nil {
-		return err
-	}
-	return t.write(line)
-}
-
-// seed rewrites the transcript from the host's history, keeping text and images from
-// each turn: nothing captured earlier survives, so neither do tool pairs.
-func (t *claudeTranscript) seed(prior []claudeTurn) error {
-	t.session = uuid.NewString()
-	t.records = nil
-	t.uuids = map[string]bool{}
-	t.lastUUID = ""
-	t.dirty = true
-	t.resumed = false
-	for _, message := range prior {
-		role := strings.ToLower(strings.TrimSpace(message.Role))
-		if role != "user" && role != "assistant" {
-			continue
-		}
-		payload, err := json.Marshal(message)
-		if err != nil {
-			return fmt.Errorf("claude agent: %w", err)
-		}
-		if _, err := t.append(role, payload, "", ""); err != nil {
-			return err
-		}
-	}
-	return t.flush()
+	t.append("user", payload, "", "")
+	return nil
 }
 
 // append records one stream message, filling in the fields Claude Code expects
 // but does not send on the stream. A uuid from the stream is kept so a run that
 // also appends its own copy stays deduplicable.
-func (t *claudeTranscript) append(kind string, message json.RawMessage, id, timestamp string) ([]byte, error) {
+func (t *claudeTranscript) append(kind string, message json.RawMessage, id, timestamp string) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		id = uuid.NewString()
@@ -260,74 +190,33 @@ func (t *claudeTranscript) append(kind string, message json.RawMessage, id, time
 		parent := t.lastUUID
 		record.ParentUUID = &parent
 	}
-	encoded, err := json.Marshal(record)
-	if err != nil {
-		return nil, fmt.Errorf("claude agent: encode transcript record: %w", err)
-	}
 	t.records = append(t.records, record)
 	t.uuids[record.UUID] = true
 	t.lastUUID = record.UUID
-	t.dirty = true
-	return encoded, nil
-}
-
-// write appends a record that was already encoded by append.
-func (t *claudeTranscript) write(line []byte) error {
-	file, err := os.OpenFile(t.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("claude agent: write transcript: %w", err)
-	}
-	defer file.Close()
-	if _, err := file.Write(append(line, '\n')); err != nil {
-		return fmt.Errorf("claude agent: write transcript: %w", err)
-	}
-	return nil
 }
 
 func (t *claudeTranscript) seen(id string) bool {
 	return id != "" && t.uuids[id]
 }
 
-// flush rewrites the transcript from the records it holds and records the
-// history fingerprint the next run will resume against.
-func (t *claudeTranscript) flush() error {
-	if err := t.commitPrompt(); err != nil {
-		return err
-	}
-	if t.dirty {
-		var builder strings.Builder
-		for _, record := range t.records {
-			encoded, err := json.Marshal(record)
-			if err != nil {
-				return fmt.Errorf("claude agent: encode transcript: %w", err)
-			}
-			builder.Write(encoded)
-			builder.WriteByte('\n')
-		}
-		if err := os.WriteFile(t.path, []byte(builder.String()), 0o600); err != nil {
-			return fmt.Errorf("claude agent: write transcript: %w", err)
-		}
-		t.dirty = false
-	}
-	return t.writeMeta()
-}
-
-func (t *claudeTranscript) writeMeta() error {
-	if t.session == "" {
+func (t *claudeTranscript) flush(history string) error {
+	if len(t.records) == 0 || t.records[len(t.records)-1].Type != "assistant" {
 		return nil
 	}
-	meta := claudeTranscriptMeta{
-		SessionID:   t.session,
-		HistoryHash: claudeRecordsDigest(t.records),
-	}
-	encoded, err := json.Marshal(meta)
+	data, err := t.encode()
 	if err != nil {
-		return fmt.Errorf("claude agent: %w", err)
+		return err
 	}
-	if err := os.WriteFile(t.metaPath, encoded, 0o600); err != nil {
-		return fmt.Errorf("claude agent: write transcript meta: %w", err)
+	if err := writeHostedFile(t.path, data); err != nil {
+		return err
 	}
-	return nil
+	t.meta.Digest = fmt.Sprintf("%x", sha256.Sum256(data))
+	t.meta.Checkpoints = append(t.meta.Checkpoints, claudeCheckpoint{History: history, Count: len(t.records)})
+	encoded, err := json.Marshal(t.meta)
+	if err != nil {
+		return err
+	}
+	return writeHostedFile(t.metaPath, encoded)
 }
 
 // claudeMessagesDigest fingerprints the conversation the host replayed, so a
@@ -349,45 +238,6 @@ func claudeMessagesDigest(messages []claudeTurn) string {
 			parts = append(parts, role+":"+text)
 		}
 	}
-	return claudeDigest(parts)
-}
-
-func claudeRecordsDigest(records []claudeTranscriptRecord) string {
-	parts := make([]string, 0, len(records))
-	// The host concatenates streamed assistant text across tool calls into one reply.
-	var reply strings.Builder
-	flushReply := func() {
-		if text := claudeDigestText(reply.String()); text != "" {
-			parts = append(parts, "assistant:"+text)
-		}
-		reply.Reset()
-	}
-	for _, record := range records {
-		if record.Type != "user" && record.Type != "assistant" {
-			continue
-		}
-		var message struct {
-			Content json.RawMessage `json:"content"`
-		}
-		if err := json.Unmarshal(record.Message, &message); err != nil {
-			continue
-		}
-		blocks := normalizeMessageParts(decodeClaudeContent(message.Content))
-		if record.Type == "assistant" {
-			for _, block := range blocks {
-				if block["type"] == "text" {
-					text, _ := block["text"].(string)
-					reply.WriteString(text)
-				}
-			}
-			continue
-		}
-		if text := claudeContentDigest(blocks); text != "" {
-			flushReply()
-			parts = append(parts, "user:"+text)
-		}
-	}
-	flushReply()
 	return claudeDigest(parts)
 }
 
