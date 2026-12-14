@@ -17,11 +17,11 @@ import (
 // the agent may serve several at once, and every session/update names the session
 // it belongs to.
 type acpConn struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	stderr  *boundedWriter
-	init    acpInitializeResult
-	approve ACPApprover
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stderr    *boundedWriter
+	init      acpInitializeResult
+	sessionID string
 
 	writeMu sync.Mutex
 
@@ -59,7 +59,6 @@ func startACPConn(ctx context.Context, options ACPOptions) (*acpConn, error) {
 		cmd:     cmd,
 		stdin:   stdin,
 		stderr:  stderr,
-		approve: options.Approve,
 		pending: make(map[string]chan acpMessage),
 		routes:  make(map[string]*acpStream),
 		dead:    make(chan struct{}),
@@ -96,6 +95,9 @@ func (c *acpConn) initialize(ctx context.Context) error {
 }
 
 func (c *acpConn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	id, reply, err := c.send(method, params)
 	if err != nil {
 		return nil, err
@@ -199,8 +201,11 @@ func (c *acpConn) readLoop(stdout io.Reader) {
 		}
 	}
 	err := scanner.Err()
-	if err == nil {
-		err = c.cmd.Wait()
+	if err != nil {
+		_ = c.cmd.Process.Kill()
+	}
+	if waitErr := c.cmd.Wait(); err == nil {
+		err = waitErr
 	}
 	if detail := strings.TrimSpace(c.stderr.String()); detail != "" && err != nil {
 		err = fmt.Errorf("acp: %s", detail)
@@ -240,7 +245,10 @@ func (c *acpConn) dispatch(message acpMessage) {
 	stream := c.routes[params.SessionID]
 	c.routesMu.Unlock()
 	if stream != nil {
-		stream.update(params.Update)
+		select {
+		case stream.updates <- params.Update:
+		case <-stream.ctx.Done():
+		}
 	}
 }
 
@@ -279,13 +287,15 @@ func (c *acpConn) permission(params acpPermissionParams) acpPermissionOutcome {
 	c.routesMu.Lock()
 	stream := c.routes[params.SessionID]
 	c.routesMu.Unlock()
-	ctx := context.Background()
-	if stream != nil {
-		ctx = stream.ctx
+	if stream == nil || stream.ctx.Err() != nil {
+		return acpPermissionOutcome{Outcome: "cancelled"}
 	}
+	stream.approvals.Add(1)
+	defer stream.approvals.Add(-1)
+	ctx := stream.ctx
 	selected := ""
-	if c.approve != nil {
-		selected = c.approve(ctx, call, options)
+	if stream.approve != nil {
+		selected = stream.approve(ctx, call, options)
 	} else {
 		selected = acpDefaultOption(options)
 	}
@@ -360,7 +370,6 @@ func (c *acpConn) close() {
 	_ = c.stdin.Close()
 	if c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
-		_, _ = c.cmd.Process.Wait()
 	}
 }
 
@@ -368,7 +377,7 @@ func (c *acpConn) close() {
 func acpCallError(method string, err *acpWireError) error {
 	message := strings.ToLower(err.Message)
 	switch {
-	case err.Code == acpCodeAuthRequired:
+	case err.Code == acpCodeAuthRequired || strings.Contains(message, "authentication required"):
 		return fmt.Errorf("acp: %s needs a login: sign the agent in, then retry", method)
 	case strings.Contains(message, "rate limit"), strings.Contains(message, "quota"), strings.Contains(message, "resource exhausted"):
 		return &RateLimitError{Message: "acp: " + err.Message}

@@ -343,7 +343,11 @@ func claudeMessagesDigest(messages []claudeTurn) string {
 		if text == "" {
 			continue
 		}
-		parts = append(parts, role+":"+text)
+		if role == "user" && len(parts) > 0 && strings.HasPrefix(parts[len(parts)-1], "user:") {
+			parts[len(parts)-1] += " " + text
+		} else {
+			parts = append(parts, role+":"+text)
+		}
 	}
 	return claudeDigest(parts)
 }

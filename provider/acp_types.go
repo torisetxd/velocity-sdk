@@ -181,6 +181,7 @@ type acpSessionUpdate struct {
 }
 
 type acpUpdate struct {
+	RawInput      json.RawMessage `json:"rawInput"`
 	SessionUpdate string          `json:"sessionUpdate"`
 	Content       json.RawMessage `json:"content"`
 	Used          int             `json:"used"`

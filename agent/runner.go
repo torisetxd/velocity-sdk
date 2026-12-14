@@ -748,6 +748,7 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 	}
 
 	var progress acpProgress
+	defer func() { progress.finish(r) }()
 	lastSeenDeltaIndex := -1
 	streamInterrupted := false
 

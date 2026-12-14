@@ -122,16 +122,15 @@ func (l *hostedLease) reset() {
 	l.hostedProcess = &hostedProcess{signature: l.signature}
 }
 
-func (l *hostedLease) bind(ctx context.Context) error {
+func (l *hostedLease) prepareTools() error {
 	if len(l.definitions) == 0 {
 		return nil
 	}
 	if l.tools != nil {
-		l.tools.bind(ctx, l.bridge.Execute)
 		return nil
 	}
 	var err error
-	l.tools, err = startHostToolBridge(ctx, l.definitions, l.bridge.Execute)
+	l.tools, err = startHostToolBridge(nil, l.definitions, nil)
 	return err
 }
 
@@ -161,6 +160,17 @@ func (l *hostedLease) release(reuse bool) {
 		p.close()
 	})
 	idleHosted.Unlock()
+}
+
+func (l *hostedLease) historyAfter(prior []claudeTurn, tail []map[string]any, reply string) string {
+	turns := append(prior, claudeTurn{Role: "user", Content: tail})
+	if l.bridge.Delivered != nil {
+		for _, message := range l.bridge.Delivered() {
+			turns = append(turns, claudeTurn{Role: "user", Content: claudeBlocks(message.Content)})
+		}
+	}
+	turns = append(turns, claudeTurn{Role: "assistant", Content: []map[string]any{claudeText(reply)}})
+	return claudeMessagesDigest(turns)
 }
 
 func writeHostedFile(path string, data []byte) error {

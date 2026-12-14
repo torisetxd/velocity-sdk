@@ -3,10 +3,11 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"sync"
+	"time"
 )
 
 // DefaultACPCommand is the agent binary the ACP provider starts when no command
@@ -26,7 +27,7 @@ type ACPOptions struct {
 	// option the agent offers, which is what an unattended run wants.
 	Approve ACPApprover
 	// OnTool observes the agent's tool calls for progress display. It must not
-	// block: it is called from the connection's read loop.
+	// block: it is called from the prompt stream.
 	OnTool func(ACPToolCall)
 }
 
@@ -48,14 +49,9 @@ func (o ACPOptions) args() []string {
 
 type acpProvider struct {
 	options ACPOptions
-
-	mu   sync.Mutex
-	conn *acpConn
 }
 
-// NewACPProvider returns a provider backed by an agent that speaks ACP over
-// stdio. One agent process serves every session of the provider, so concurrent
-// subagent runs share it and are routed by session ID.
+// NewACPProvider runs an independent ACP process for each active conversation.
 func NewACPProvider(options ACPOptions) Provider {
 	return &acpProvider{options: options}
 }
@@ -71,79 +67,121 @@ func (p *acpProvider) StreamChat(ctx context.Context, req ChatRequest) (ChatStre
 	if len(tail) == 0 {
 		return nil, fmt.Errorf("acp: prompt is empty")
 	}
-	conn, err := p.connection(ctx)
+	lease, err := acquireHosted(ctx, "acp", append([]string{p.options.command()}, p.options.args()...), req, systemPrompt)
 	if err != nil {
 		return nil, err
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, fmt.Errorf("acp: %w", err)
+	streamCtx, cancel := context.WithCancel(ctx)
+	ready := false
+	defer func() {
+		if !ready {
+			cancel()
+			lease.release(false)
+		}
+	}()
+	setup, stop := context.WithTimeout(streamCtx, 60*time.Second)
+	defer stop()
+	state := lease.acpState(prior)
+	conn, _ := lease.runtime.(*acpConn)
+	live := conn != nil && !conn.died() && state.ID != "" && state.ID == conn.sessionID
+	if !live {
+		lease.reset()
+		conn, err = startACPConn(setup, p.options)
+		if err != nil {
+			return nil, err
+		}
+		lease.runtime = conn
 	}
-
-	params := map[string]any{"cwd": cwd, "mcpServers": []any{}}
-	var tools *hostToolBridge
-	if bridge, ok := AgentToolBridgeFromContext(ctx); ok && bridge.Execute != nil && bridge.Definitions != nil && conn.init.AgentCapabilities.MCPCapabilities.HTTP {
-		if definitions := bridge.Definitions(ctx); len(definitions) > 0 {
-			tools, err = startHostToolBridge(ctx, definitions, bridge.Execute)
-			if err != nil {
+	if len(lease.definitions) > 0 {
+		if conn.init.AgentCapabilities.MCPCapabilities.HTTP {
+			if err := lease.prepareTools(); err != nil {
 				return nil, err
 			}
-			params["mcpServers"] = []any{tools.MCPServer()}
+		} else if conn.init.antigravity() {
+			return nil, fmt.Errorf("acp: Antigravity does not support Velocity's HTTP MCP bridge; upgrade agy")
 		}
 	}
-	prefix := conn.init.addSystemPrompt(params, systemPrompt)
-	prompt, err := conn.init.promptBlocks(prefix, prior, tail)
+	prefix := ""
+	if !live {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		params := map[string]any{"cwd": cwd, "mcpServers": []any{}}
+		if lease.tools != nil {
+			params["mcpServers"] = []any{lease.tools.MCPServer()}
+		}
+		prefix = conn.init.addSystemPrompt(params, systemPrompt)
+		resumed, err := conn.activate(setup, req, params, state.ID)
+		if err != nil {
+			return nil, err
+		}
+		live = resumed
+		if lease.tools != nil && conn.init.antigravity() {
+			timer := time.NewTimer(10 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-lease.tools.ready:
+			case <-setup.Done():
+				return nil, setup.Err()
+			case <-conn.dead:
+				return nil, conn.failure()
+			case <-timer.C:
+				return nil, fmt.Errorf("acp: Antigravity did not discover Velocity's MCP tools within 10 seconds; prompt not sent")
+			}
+		}
+	}
+	replay := prior
+	if live {
+		replay = nil
+		prefix = ""
+	}
+	blocks, err := conn.init.promptBlocks(prefix, replay, tail)
 	if err != nil {
-		tools.Close()
 		return nil, err
 	}
-
-	result, err := conn.call(ctx, acpMethodNewSession, params)
-	if err != nil {
-		tools.Close()
-		return nil, err
+	if lease.path != "" {
+		if err := os.Remove(lease.acpPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
-	var created acpNewSessionResult
-	if err := json.Unmarshal(result, &created); err != nil {
-		tools.Close()
-		return nil, fmt.Errorf("acp: session/new: %w", err)
-	}
-	if created.SessionID == "" {
-		tools.Close()
-		return nil, fmt.Errorf("acp: session/new returned no session id")
-	}
-
-	if err := conn.configureSession(ctx, created, req); err != nil {
-		tools.Close()
-		return nil, err
-	}
-
-	streamCtx, cancel := context.WithCancel(ctx)
-	stream := &acpStream{
-		conn:   conn,
-		id:     created.SessionID,
-		ctx:    streamCtx,
-		cancel: cancel,
-		events: make(chan StreamEvent, 256),
-		tools:  p.options.OnTool,
-		bridge: tools,
-	}
+	stream := &acpStream{conn: conn, id: conn.sessionID, ctx: streamCtx, cancel: cancel, events: make(chan StreamEvent, 256), updates: make(chan acpUpdate), done: make(chan struct{}), tools: p.options.OnTool, approve: p.options.Approve, lease: lease}
 	conn.register(stream.id, stream)
-	go stream.prompt(prompt)
+	ready = true
+	go stream.prompt(blocks, prior, tail)
 	return stream, nil
 }
 
-// connection returns the live agent process, starting one when there is none.
-func (p *acpProvider) connection(ctx context.Context) (*acpConn, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.conn != nil && !p.conn.died() {
-		return p.conn, nil
+func (c *acpConn) activate(ctx context.Context, req ChatRequest, params map[string]any, saved string) (bool, error) {
+	method := acpMethodNewSession
+	if saved != "" && c.init.AgentCapabilities.SessionCapabilities.Resume != nil {
+		method = acpMethodResume
+		params["sessionId"] = saved
 	}
-	conn, err := startACPConn(ctx, p.options)
+	result, err := c.call(ctx, method, params)
 	if err != nil {
-		return nil, err
+		if method == acpMethodResume && missingACPSession(err) {
+			delete(params, "sessionId")
+			return c.activate(ctx, req, params, "")
+		}
+		return false, err
 	}
-	p.conn = conn
-	return conn, nil
+	var session acpNewSessionResult
+	if err := json.Unmarshal(result, &session); err != nil {
+		return false, fmt.Errorf("acp: %s: %w", method, err)
+	}
+	if method == acpMethodResume {
+		if session.SessionID != "" && session.SessionID != saved {
+			return false, fmt.Errorf("acp: unexpected resumed session")
+		}
+		session.SessionID = saved
+	}
+	if session.SessionID == "" {
+		return false, fmt.Errorf("acp: %s returned no session id", method)
+	}
+	if err := c.configureSession(ctx, session, req); err != nil {
+		return false, err
+	}
+	c.sessionID = session.SessionID
+	return method == acpMethodResume, nil
 }

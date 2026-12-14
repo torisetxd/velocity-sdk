@@ -39,3 +39,11 @@ func (p *acpProgress) update(r Runner, call provider.ACPToolCall) {
 func acpFinished(status string) bool {
 	return status == "completed" || status == "failed" || status == "cancelled"
 }
+
+func (p acpProgress) finish(r Runner) {
+	for id, status := range p {
+		if !acpFinished(status) {
+			r.emitToolOutput(ToolOutput{ToolCallID: id, Done: true})
+		}
+	}
+}

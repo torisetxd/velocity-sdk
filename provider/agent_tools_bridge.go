@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +26,8 @@ const hostToolServerName = "host"
 // result, which is sent back to the model as tool output.
 type AgentToolBridge struct {
 	Definitions func(ctx context.Context) []ToolDef
+	Steer       func(ctx context.Context) []map[string]any
+	Delivered   func() []ChatMessage
 	Execute     func(ctx context.Context, call ToolCall) any
 }
 
@@ -45,10 +48,11 @@ func AgentToolBridgeFromContext(ctx context.Context) (AgentToolBridge, bool) {
 // endpoint. Only the active turn may execute calls. Every hosted provider reaches the
 // host's tools this way.
 type hostToolBridge struct {
-	mu     sync.Mutex
-	calls  sync.WaitGroup
-	ready  chan struct{}
-	listed sync.Once
+	running atomic.Int32
+	mu      sync.Mutex
+	calls   sync.WaitGroup
+	ready   chan struct{}
+	listed  sync.Once
 
 	ctx      context.Context
 	defs     []ToolDef
@@ -284,6 +288,8 @@ func (t *hostToolBridge) run(name, arguments string) (output any) {
 		t.mu.Unlock()
 		return "tool error: no active Velocity turn"
 	}
+	t.running.Add(1)
+	defer t.running.Add(-1)
 	t.calls.Add(1)
 	t.mu.Unlock()
 	defer t.calls.Done()
