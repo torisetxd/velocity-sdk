@@ -97,7 +97,7 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 	var allReasoningDetails []map[string]any
 	allContent := ""
 	lastTotalTokens := sess.LastTotalTokens
-	lastReportedTotalTokens := vcontext.LastReportedTotalTokens(history)
+	lastReportedTotalTokens := sess.ContextTokens()
 	prevTotalTokens := lastTotalTokens
 	toolRounds := 0
 	forceFinal := false
@@ -816,8 +816,8 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 		if len(ev.ProviderMeta) > 0 {
 			meta = provider.MergeMaps(meta, ev.ProviderMeta)
 		}
-		if ev.Usage != nil {
-			meta = provider.MergeMaps(meta, provider.TokenUsageMetadata(ev.Usage))
+		if usage := provider.TokenUsageMetadata(ev.Usage); usage != nil {
+			meta = provider.MergeMaps(meta, usage)
 		}
 
 		for _, d := range ev.ToolCallDeltas {
@@ -937,6 +937,10 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 		finishExec()
 	}
 
+	// Hosted providers can bill multiple tool rounds for one context snapshot.
+	if lastTotalTokens > 0 || meta[provider.UsageMetadataKey] != nil {
+		meta[provider.ContextTokensMetadataKey] = lastTotalTokens
+	}
 	res := singleTurnResult{
 		content:          assistantText,
 		reasoning:        reasoningText,

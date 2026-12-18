@@ -59,8 +59,9 @@ type claudeAgentStreamEvent struct {
 }
 
 type claudeAgentMessage struct {
-	Role    string `json:"role"`
-	Error   string `json:"error"`
+	Usage   *claudeAgentUsage `json:"usage"`
+	Role    string            `json:"role"`
+	Error   string            `json:"error"`
 	Content []struct {
 		Type     string `json:"type"`
 		Text     string `json:"text"`
@@ -246,6 +247,10 @@ func (d *claudeAgentDecoder) decodeAssistant(raw json.RawMessage) {
 	if message.Error != "" {
 		return
 	}
+	if usage := message.Usage.toTokenUsage(0); usage != nil && usage.InputTokens > 0 {
+		d.latest = usage
+		d.observeCache(message.Usage)
+	}
 	for _, block := range message.Content {
 		switch block.Type {
 		case "text":
@@ -296,9 +301,11 @@ func (d *claudeAgentDecoder) decodeResult(raw []byte) {
 		usage = d.latest
 	}
 	if usage != nil {
-		total := usage.TotalTokens
+		total := 0
 		if d.latest != nil {
 			total = d.latest.TotalTokens
+		} else if result.NumTurns == 1 {
+			total = usage.TotalTokens
 		}
 		event := StreamEvent{Usage: usage, TotalTokens: total}
 		if d.expires.IsZero() {

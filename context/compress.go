@@ -204,6 +204,11 @@ func ShouldAutoCompressWithTokens(cfg AutoCompress, history []Event, totalTokens
 }
 
 func LastReportedTotalTokens(events []Event) int {
+	return Session{History: events}.ContextTokens()
+}
+
+func (s Session) ContextTokens() int {
+	events := s.History
 	start := LastBoundaryIndex(events) + 1
 	// Usage on replayed assistant turns describes the old, uncompressed window.
 	if start > 0 && events[start-1].CompressionData != nil {
@@ -213,20 +218,33 @@ func LastReportedTotalTokens(events []Event) int {
 		if events[i].Kind != EventKindAssistant {
 			continue
 		}
-		if usage, ok := events[i].ProviderMeta[provider.UsageMetadataKey].(map[string]any); ok {
-			switch total := usage["total_tokens"].(type) {
-			case int:
-				if total > 0 {
-					return total
-				}
-			case float64:
-				if total > 0 && total <= math.MaxInt {
-					return int(total)
-				}
+		meta := events[i].ProviderMeta
+		if count, ok := meta[provider.ContextTokensMetadataKey]; ok {
+			// An explicit zero means only billed usage was available. Estimate instead.
+			return metadataTokenCount(count)
+		}
+		if s.LastTotalTokens > 0 {
+			return s.LastTotalTokens
+		}
+		if usage, ok := meta[provider.UsageMetadataKey].(map[string]any); ok {
+			if total := metadataTokenCount(usage["total_tokens"]); total > 0 {
+				return total
 			}
 		}
 		if events[i].TotalTokens > 0 {
 			return events[i].TotalTokens
+		}
+	}
+	return 0
+}
+
+func metadataTokenCount(value any) int {
+	switch n := value.(type) {
+	case int:
+		return max(n, 0)
+	case float64:
+		if n > 0 && n <= math.MaxInt {
+			return int(n)
 		}
 	}
 	return 0

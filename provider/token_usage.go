@@ -1,6 +1,9 @@
 package provider
 
-const UsageMetadataKey = "usage"
+const (
+	UsageMetadataKey         = "usage"
+	ContextTokensMetadataKey = "context_tokens"
+)
 
 type TokenUsage struct {
 	InputTokens      int `json:"input_tokens,omitempty"`
