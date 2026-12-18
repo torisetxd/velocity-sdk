@@ -772,8 +772,8 @@ func (s *responsesStream) parseEvent(payload string, received time.Time) *Stream
 	case "response.reasoning.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		return s.parseReasoningDelta(payload)
 
-	case "response.completed":
-		return s.parseCompletedEvent(payload)
+	case "response.completed", "response.incomplete":
+		return s.parseCompletedEvent(payload, raw.Type)
 
 	case "response.output_item.done":
 		return s.parseOutputItemDone(payload)
@@ -940,10 +940,11 @@ func (s *responsesStream) parseFunctionCallArgsDone(payload string) *StreamEvent
 	}
 }
 
-func (s *responsesStream) parseCompletedEvent(payload string) *StreamEvent {
+func (s *responsesStream) parseCompletedEvent(payload, kind string) *StreamEvent {
 	var raw struct {
 		Response struct {
 			Output         []map[string]any  `json:"output"`
+			VQEngine       map[string]any    `json:"vqengine"`
 			Usage          tokenUsagePayload `json:"usage"`
 			PromptCacheKey string            `json:"prompt_cache_key"`
 		} `json:"response"`
@@ -952,6 +953,9 @@ func (s *responsesStream) parseCompletedEvent(payload string) *StreamEvent {
 		return nil
 	}
 
+	if kind == "response.incomplete" && len(raw.Response.VQEngine) == 0 {
+		return nil
+	}
 	usage := raw.Response.Usage.normalized()
 	s.completed = true
 	if s.observer != nil && s.observer.Complete != nil {
@@ -970,6 +974,7 @@ func (s *responsesStream) parseCompletedEvent(payload string) *StreamEvent {
 			event.ProviderMeta = map[string]any{s.outputMetaKey: CopyReasoningDetails(output)}
 		}
 	}
+	event.setVQEngineTelemetry(raw.Response.VQEngine)
 	if s.observer != nil && s.observer.latency != nil {
 		if event.ProviderMeta == nil {
 			event.ProviderMeta = make(map[string]any)

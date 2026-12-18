@@ -425,8 +425,9 @@ func (s *openAIStream) parseEvent(payload string) (*StreamEvent, error) {
 			Message      map[string]json.RawMessage `json:"message"`
 			FinishReason string                     `json:"finish_reason"`
 		} `json:"choices"`
-		Usage tokenUsagePayload `json:"usage"`
-		Error json.RawMessage   `json:"error"`
+		VQEngine map[string]any    `json:"vqengine"`
+		Usage    tokenUsagePayload `json:"usage"`
+		Error    json.RawMessage   `json:"error"`
 	}
 
 	if err := json.Unmarshal([]byte(payload), &raw); err != nil {
@@ -442,10 +443,14 @@ func (s *openAIStream) parseEvent(payload string) (*StreamEvent, error) {
 		return nil, err
 	}
 
-	usage := raw.Usage.normalized()
+	ev := StreamEvent{Usage: raw.Usage.normalized()}
+	if ev.Usage != nil {
+		ev.TotalTokens = ev.Usage.TotalTokens
+	}
+	ev.setVQEngineTelemetry(raw.VQEngine)
 	if len(raw.Choices) == 0 {
-		if usage != nil {
-			return &StreamEvent{TotalTokens: usage.TotalTokens, Usage: usage}, nil
+		if ev.Usage != nil || len(ev.ProviderMeta) > 0 {
+			return &ev, nil
 		}
 		return nil, nil
 	}
@@ -455,13 +460,7 @@ func (s *openAIStream) parseEvent(payload string) (*StreamEvent, error) {
 	if len(delta) == 0 {
 		delta = choice.Message
 	}
-
-	var ev StreamEvent
 	ev.FinishReason = choice.FinishReason
-	if usage != nil {
-		ev.TotalTokens = usage.TotalTokens
-		ev.Usage = usage
-	}
 	if roleBytes, ok := delta["role"]; ok {
 		_ = json.Unmarshal(roleBytes, &ev.Role)
 	}

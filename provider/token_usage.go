@@ -23,6 +23,7 @@ type tokenUsageDetails struct {
 }
 
 type tokenUsagePayload struct {
+	PromptCacheHitTokens     int               `json:"prompt_cache_hit_tokens"`
 	PromptTokens             int               `json:"prompt_tokens"`
 	CompletionTokens         int               `json:"completion_tokens"`
 	InputTokens              int               `json:"input_tokens"`
@@ -40,7 +41,7 @@ func (u tokenUsagePayload) normalized() *TokenUsage {
 		InputTokens:      firstPositive(u.InputTokens, u.PromptTokens),
 		OutputTokens:     firstPositive(u.OutputTokens, u.CompletionTokens),
 		TotalTokens:      u.TotalTokens,
-		CachedTokens:     firstPositive(u.PromptTokensDetails.CachedTokens, u.InputTokensDetails.CachedTokens, u.PromptTokensDetails.CacheReadTokens, u.InputTokensDetails.CacheReadTokens, u.CacheReadInputTokens),
+		CachedTokens:     firstPositive(u.PromptTokensDetails.CachedTokens, u.InputTokensDetails.CachedTokens, u.PromptTokensDetails.CacheReadTokens, u.InputTokensDetails.CacheReadTokens, u.CacheReadInputTokens, u.PromptCacheHitTokens),
 		CacheWriteTokens: firstPositive(u.PromptTokensDetails.CacheWriteTokens, u.InputTokensDetails.CacheWriteTokens, u.CacheCreationInputTokens),
 		Cost:             max(u.Cost, 0),
 	}
@@ -89,4 +90,14 @@ func firstPositive(values ...int) int {
 		}
 	}
 	return 0
+}
+
+func (ev *StreamEvent) setVQEngineTelemetry(metrics map[string]any) {
+	if len(metrics) == 0 {
+		return
+	}
+	if ev.ProviderMeta == nil {
+		ev.ProviderMeta = make(map[string]any)
+	}
+	ev.ProviderMeta["vqengine"] = metrics
 }
