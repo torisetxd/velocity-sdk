@@ -2,6 +2,9 @@ package context
 
 import (
 	stdctx "context"
+	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
 	"velocitylabs.cc/sdk"
@@ -254,7 +257,7 @@ func CloneEvents(events []Event) []Event {
 	for i, ev := range events {
 		content := CloneAny(ev.Content)
 		if ev.Kind == EventKindTool {
-			content = normalizeToolContent(ev.Content)
+			content = normalizeToolContent(content)
 		}
 		out[i] = Event{
 			Kind:             ev.Kind,
@@ -312,6 +315,14 @@ func CloneToolCalls(calls []ToolCall) []ToolCall {
 
 func CloneAny(value any) any {
 	switch v := value.(type) {
+	case []string:
+		return slices.Clone(v)
+	case []byte:
+		return slices.Clone(v)
+	case json.RawMessage:
+		return slices.Clone(v)
+	case map[string]string:
+		return maps.Clone(v)
 	case map[string]any:
 		return provider.CopyMapAny(v)
 	case []map[string]any:

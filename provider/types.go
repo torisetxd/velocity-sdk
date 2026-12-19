@@ -2,7 +2,10 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -445,6 +448,14 @@ func CopyMapAny(input map[string]any) map[string]any {
 
 func copyValue(value any) any {
 	switch v := value.(type) {
+	case []string:
+		return slices.Clone(v)
+	case []byte:
+		return slices.Clone(v)
+	case json.RawMessage:
+		return slices.Clone(v)
+	case map[string]string:
+		return maps.Clone(v)
 	case map[string]any:
 		return CopyMapAny(v)
 	case []any:
