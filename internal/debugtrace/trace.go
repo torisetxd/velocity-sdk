@@ -43,6 +43,11 @@ func Enabled() bool {
 	return sink != io.Discard
 }
 
+func RawEnabled() bool {
+	ensureSinks()
+	return rawSink != io.Discard
+}
+
 func Log(event string, fields map[string]any) {
 	ensureSinks()
 	if sink == io.Discard {

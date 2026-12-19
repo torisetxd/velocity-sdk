@@ -254,6 +254,8 @@ func (s *openAIStream) Recv() (StreamEvent, error) {
 				"payload_bytes":  len(payload),
 				"payload_sha256": debugtrace.Digest(payload),
 			})
+		}
+		if debugtrace.RawEnabled() {
 			debugtrace.Raw("provider.sse_payload", map[string]any{
 				"protocol":  "chat_completions",
 				"stream_id": s.streamID,

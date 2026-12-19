@@ -630,12 +630,12 @@ func (s *responsesStream) Recv() (StreamEvent, error) {
 				"payload_bytes":  len(payload),
 				"payload_sha256": debugtrace.Digest(payload),
 			})
-			if !s.requireCompletion {
-				debugtrace.Raw("provider.sse_payload", map[string]any{
-					"protocol":  "responses",
-					"stream_id": s.streamID,
-				}, payload)
-			}
+		}
+		if !s.requireCompletion && debugtrace.RawEnabled() {
+			debugtrace.Raw("provider.sse_payload", map[string]any{
+				"protocol":  "responses",
+				"stream_id": s.streamID,
+			}, payload)
 		}
 		if payload == "" {
 			continue
