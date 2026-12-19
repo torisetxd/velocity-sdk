@@ -294,13 +294,15 @@ func (s *interactionsStream) open(method, target string, body []byte) error {
 		return err
 	}
 
-	debugtrace.Log("provider.request", map[string]any{
-		"protocol":    "interactions",
-		"stream_id":   s.streamID,
-		"method":      method,
-		"body_bytes":  len(body),
-		"body_sha256": debugtrace.Digest(string(body)),
-	})
+	if debugtrace.Enabled() {
+		debugtrace.Log("provider.request", map[string]any{
+			"protocol":    "interactions",
+			"stream_id":   s.streamID,
+			"method":      method,
+			"body_bytes":  len(body),
+			"body_sha256": debugtrace.DigestBytes(body),
+		})
+	}
 
 	resp, err := s.p.httpClient.Do(httpReq)
 	if err != nil {

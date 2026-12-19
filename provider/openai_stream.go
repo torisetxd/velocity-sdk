@@ -72,13 +72,15 @@ func streamChatCompletions(
 ) (ChatStream, error) {
 	endpoint := ProviderEndpoint(apiURL, "chat/completions")
 	streamID := debugtrace.NextID()
-	debugtrace.Log("provider.request", map[string]any{
-		"protocol":     "chat_completions",
-		"stream_id":    streamID,
-		"body_bytes":   len(body),
-		"body_sha256":  debugtrace.Digest(string(body)),
-		"header_count": len(extraHeaders),
-	})
+	if debugtrace.Enabled() {
+		debugtrace.Log("provider.request", map[string]any{
+			"protocol":     "chat_completions",
+			"stream_id":    streamID,
+			"body_bytes":   len(body),
+			"body_sha256":  debugtrace.DigestBytes(body),
+			"header_count": len(extraHeaders),
+		})
+	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -245,16 +247,18 @@ func (s *openAIStream) Recv() (StreamEvent, error) {
 		}
 
 		payload = strings.TrimSpace(payload)
-		debugtrace.Log("provider.sse_payload", map[string]any{
-			"protocol":       "chat_completions",
-			"stream_id":      s.streamID,
-			"payload_bytes":  len(payload),
-			"payload_sha256": debugtrace.Digest(payload),
-		})
-		debugtrace.Raw("provider.sse_payload", map[string]any{
-			"protocol":  "chat_completions",
-			"stream_id": s.streamID,
-		}, payload)
+		if debugtrace.Enabled() {
+			debugtrace.Log("provider.sse_payload", map[string]any{
+				"protocol":       "chat_completions",
+				"stream_id":      s.streamID,
+				"payload_bytes":  len(payload),
+				"payload_sha256": debugtrace.Digest(payload),
+			})
+			debugtrace.Raw("provider.sse_payload", map[string]any{
+				"protocol":  "chat_completions",
+				"stream_id": s.streamID,
+			}, payload)
+		}
 		if payload == "" {
 			continue
 		}
@@ -499,15 +503,17 @@ func (s *openAIStream) parseEvent(payload string) (*StreamEvent, error) {
 			return nil, fmt.Errorf("decode provider tool call: %w", err)
 		}
 		for _, tc := range toolCalls {
-			debugtrace.Log("provider.tool_delta", map[string]any{
-				"protocol":        "chat_completions",
-				"stream_id":       s.streamID,
-				"index":           tc.Index,
-				"id":              tc.ID,
-				"name":            tc.Function.Name,
-				"argument_bytes":  len(tc.Function.Arguments),
-				"argument_sha256": debugtrace.Digest(tc.Function.Arguments),
-			})
+			if debugtrace.Enabled() {
+				debugtrace.Log("provider.tool_delta", map[string]any{
+					"protocol":        "chat_completions",
+					"stream_id":       s.streamID,
+					"index":           tc.Index,
+					"id":              tc.ID,
+					"name":            tc.Function.Name,
+					"argument_bytes":  len(tc.Function.Arguments),
+					"argument_sha256": debugtrace.Digest(tc.Function.Arguments),
+				})
+			}
 			ev.ToolCallDeltas = append(ev.ToolCallDeltas, ToolCallDelta{
 				Index:             tc.Index,
 				ID:                tc.ID,

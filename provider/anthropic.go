@@ -165,12 +165,14 @@ func (p *anthropicProvider) StreamChat(ctx context.Context, req ChatRequest) (Ch
 	}
 
 	streamID := debugtrace.NextID()
-	debugtrace.Log("provider.request", map[string]any{
-		"protocol":    "anthropic_messages",
-		"stream_id":   streamID,
-		"body_bytes":  len(body),
-		"body_sha256": debugtrace.Digest(string(body)),
-	})
+	if debugtrace.Enabled() {
+		debugtrace.Log("provider.request", map[string]any{
+			"protocol":    "anthropic_messages",
+			"stream_id":   streamID,
+			"body_bytes":  len(body),
+			"body_sha256": debugtrace.DigestBytes(body),
+		})
+	}
 
 	connCtx, cancel := context.WithCancel(ctx)
 	httpReq, err := http.NewRequestWithContext(connCtx, http.MethodPost, p.baseURL+"/v1/messages", bytes.NewReader(body))

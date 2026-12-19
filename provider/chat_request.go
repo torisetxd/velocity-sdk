@@ -41,34 +41,27 @@ func BuildOpenAIChatBody(req ChatRequest, opts OpenAIRequestOptions) ([]byte, er
 		messages = opts.MessageTransform(messages)
 	}
 
-	payload := OpenAIChatCompletionsRequest{
-		Model:         req.Model,
-		Messages:      messages,
-		Tools:         req.Tools,
-		ToolChoice:    strings.TrimSpace(req.ToolChoice),
-		Stream:        req.Stream || opts.ForceStream,
-		StreamOptions: StreamOptions{IncludeUsage: opts.IncludeUsage},
-		Metadata:      opts.BodyMetadata,
-	}
-
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-
 	mergedExtra := MergeMaps(opts.ProviderExtraBody, opts.RequestExtraBody)
-	if len(mergedExtra) == 0 {
-		return b, nil
+	payload := make(map[string]any, 8+len(mergedExtra))
+	payload["model"] = req.Model
+	payload["messages"] = messages
+	if len(req.Tools) > 0 {
+		payload["tools"] = req.Tools
 	}
-
-	var asMap map[string]any
-	if err := json.Unmarshal(b, &asMap); err != nil {
-		return nil, fmt.Errorf("decode request payload: %w", err)
+	if choice := strings.TrimSpace(req.ToolChoice); choice != "" {
+		payload["tool_choice"] = choice
+	}
+	if req.Stream || opts.ForceStream {
+		payload["stream"] = true
+	}
+	payload["stream_options"] = StreamOptions{IncludeUsage: opts.IncludeUsage}
+	if len(opts.BodyMetadata) > 0 {
+		payload["metadata"] = opts.BodyMetadata
 	}
 	for key, value := range mergedExtra {
-		asMap[key] = value
+		payload[key] = value
 	}
-	return json.Marshal(asMap)
+	return json.Marshal(payload)
 }
 
 func ApplyExplicitCacheMarkers(messages []map[string]any) []map[string]any {

@@ -33,6 +33,11 @@ func Digest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func DigestBytes(value []byte) string {
+	sum := sha256.Sum256(value)
+	return hex.EncodeToString(sum[:])
+}
+
 func Enabled() bool {
 	ensureSinks()
 	return sink != io.Discard

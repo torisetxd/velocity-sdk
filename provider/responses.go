@@ -456,13 +456,15 @@ func streamResponses(
 ) (ChatStream, error) {
 	endpoint := ProviderEndpoint(apiURL, "responses")
 	streamID := debugtrace.NextID()
-	debugtrace.Log("provider.request", map[string]any{
-		"protocol":     "responses",
-		"stream_id":    streamID,
-		"body_bytes":   len(body),
-		"body_sha256":  debugtrace.Digest(string(body)),
-		"header_count": len(extraHeaders),
-	})
+	if debugtrace.Enabled() {
+		debugtrace.Log("provider.request", map[string]any{
+			"protocol":     "responses",
+			"stream_id":    streamID,
+			"body_bytes":   len(body),
+			"body_sha256":  debugtrace.DigestBytes(body),
+			"header_count": len(extraHeaders),
+		})
+	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -621,17 +623,19 @@ func (s *responsesStream) Recv() (StreamEvent, error) {
 		if s.requireCompletion && s.accessToken != "" {
 			payload = strings.ReplaceAll(payload, s.accessToken, "[REDACTED]")
 		}
-		debugtrace.Log("provider.sse_payload", map[string]any{
-			"protocol":       "responses",
-			"stream_id":      s.streamID,
-			"payload_bytes":  len(payload),
-			"payload_sha256": debugtrace.Digest(payload),
-		})
-		if !s.requireCompletion {
-			debugtrace.Raw("provider.sse_payload", map[string]any{
-				"protocol":  "responses",
-				"stream_id": s.streamID,
-			}, payload)
+		if debugtrace.Enabled() {
+			debugtrace.Log("provider.sse_payload", map[string]any{
+				"protocol":       "responses",
+				"stream_id":      s.streamID,
+				"payload_bytes":  len(payload),
+				"payload_sha256": debugtrace.Digest(payload),
+			})
+			if !s.requireCompletion {
+				debugtrace.Raw("provider.sse_payload", map[string]any{
+					"protocol":  "responses",
+					"stream_id": s.streamID,
+				}, payload)
+			}
 		}
 		if payload == "" {
 			continue
