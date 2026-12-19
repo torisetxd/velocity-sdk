@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/tiktoken-go/tokenizer"
 )
@@ -13,6 +14,65 @@ const (
 	DefaultModelTokenBudget = 9500
 	MaxModelTokenBudget     = 16000
 )
+
+// TruncateText tokenizes the whole input, which is too slow to repeat on every
+// request for tool output already in the history. The cache is keyed by the
+// input string's backing array, length and budget: a live string is immutable,
+// so the same address and length is the same text.
+const (
+	truncateCacheMaxEntryBytes = 1 << 20
+	truncateCacheMaxBytes      = 32 << 20
+	truncateCacheMaxEntries    = 1024
+)
+
+type truncateKey struct {
+	ptr    uintptr
+	length int
+	budget int
+}
+
+type truncateEntry struct {
+	input string
+	out   string
+	info  TruncateInfo
+}
+
+var (
+	truncateMu      sync.RWMutex
+	truncateEntries = map[truncateKey]truncateEntry{}
+	truncateBytes   int
+)
+
+func truncateCacheGet(s string, budget int) (string, TruncateInfo, bool) {
+	if len(s) == 0 || len(s) > truncateCacheMaxEntryBytes {
+		return "", TruncateInfo{}, false
+	}
+	key := truncateKey{ptr: uintptr(unsafe.Pointer(unsafe.StringData(s))), length: len(s), budget: budget}
+	truncateMu.RLock()
+	entry, ok := truncateEntries[key]
+	truncateMu.RUnlock()
+	if !ok {
+		return "", TruncateInfo{}, false
+	}
+	return entry.out, entry.info, true
+}
+
+func truncateCachePut(s string, budget int, out string, info TruncateInfo) {
+	if len(s) == 0 || len(s) > truncateCacheMaxEntryBytes {
+		return
+	}
+	key := truncateKey{ptr: uintptr(unsafe.Pointer(unsafe.StringData(s))), length: len(s), budget: budget}
+	truncateMu.Lock()
+	if _, exists := truncateEntries[key]; !exists {
+		if len(truncateEntries) >= truncateCacheMaxEntries || truncateBytes+len(s) > truncateCacheMaxBytes {
+			truncateEntries = map[truncateKey]truncateEntry{}
+			truncateBytes = 0
+		}
+		truncateEntries[key] = truncateEntry{input: s, out: out, info: info}
+		truncateBytes += len(s)
+	}
+	truncateMu.Unlock()
+}
 
 var (
 	codecOnce sync.Once
@@ -61,7 +121,15 @@ func TruncateText(s string, budget int) (string, TruncateInfo) {
 	if budget > MaxModelTokenBudget {
 		budget = MaxModelTokenBudget
 	}
+	if out, info, ok := truncateCacheGet(s, budget); ok {
+		return out, info
+	}
+	out, info := truncateText(s, budget)
+	truncateCachePut(s, budget, out, info)
+	return out, info
+}
 
+func truncateText(s string, budget int) (string, TruncateInfo) {
 	info := TruncateInfo{
 		OriginalBytes:  len(s),
 		OriginalTokens: CountTokens(s),
@@ -203,6 +271,11 @@ func ModelLimit(content any, budget int) any {
 	budget = clampBudget(budget)
 	switch v := content.(type) {
 	case string:
+		// A token is at least one byte, so anything no longer than the budget
+		// cannot exceed it; skip the tokenizer for those.
+		if len(v) <= budget {
+			return v
+		}
 		out, _ := TruncateText(v, budget)
 		return out
 	default:

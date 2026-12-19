@@ -397,7 +397,11 @@ func normalizeContentPart(part map[string]any) map[string]any {
 	partType, _ := part["type"].(string)
 
 	if partType == "text" {
-		if text := strings.TrimSpace(fmt.Sprint(part["text"])); text == "" {
+		text, ok := part["text"].(string)
+		if !ok {
+			text = fmt.Sprint(part["text"])
+		}
+		if strings.TrimSpace(text) == "" {
 			return nil
 		}
 	}

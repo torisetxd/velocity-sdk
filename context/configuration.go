@@ -8,10 +8,18 @@ import (
 )
 
 func LastRequestConfiguration(history []Event, model ModelRef) *provider.RequestConfiguration {
+	last := lastConfiguration(history, model)
+	if last == nil {
+		return nil
+	}
+	return provider.CloneRequestConfiguration(last)
+}
+
+func lastConfiguration(history []Event, model ModelRef) *provider.RequestConfiguration {
 	for i := len(history) - 1; i >= 0; i-- {
 		ev := history[i]
 		if ev.Kind == EventKindConfiguration && ev.Model != nil && *ev.Model == model {
-			return provider.CloneRequestConfiguration(ev.Configuration)
+			return ev.Configuration
 		}
 	}
 	return nil
@@ -19,8 +27,7 @@ func LastRequestConfiguration(history []Event, model ModelRef) *provider.Request
 
 func RecordRequestConfiguration(history []Event, model ModelRef, extra map[string]any, tools []provider.ToolDef) []Event {
 	config := provider.CloneRequestConfiguration(&provider.RequestConfiguration{Model: model.Model, ExtraBody: extra, Tools: tools})
-	last := LastRequestConfiguration(history, model)
-	if reflect.DeepEqual(last, config) {
+	if reflect.DeepEqual(lastConfiguration(history, model), config) {
 		return history
 	}
 	ev := Event{Kind: EventKindConfiguration, OccurredAt: time.Now().UTC().Format(time.RFC3339Nano), Model: &model, Configuration: config}

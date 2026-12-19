@@ -391,10 +391,12 @@ func LastBoundaryIndex(events []Event) int {
 	return idx
 }
 
+// ActiveHistory returns the events that are still part of the context window,
+// for reading only: the returned events share their content with the input.
 func ActiveHistory(events []Event) []Event {
 	boundary := LastBoundaryIndex(events)
 	if boundary < 0 {
-		return CloneEvents(events)
+		return events
 	}
 	out := make([]Event, 0, len(events))
 	for i, ev := range events {
@@ -408,7 +410,7 @@ func ActiveHistory(events []Event) []Event {
 				out = append(out, InternalEvent(block))
 			}
 		default:
-			out = append(out, CloneEvents(events[i : i+1])[0])
+			out = append(out, ev)
 		}
 	}
 	return out
