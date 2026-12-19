@@ -90,7 +90,11 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 	}
 
 	caps := vcontext.ProviderCapabilities(r.Provider)
-	history := CloneEvents(sess.History)
+	// Events are immutable once they are in the history; new ones are appended
+	// to a copy of the slice, and anything that rewrites a stored event clones
+	// it first. Sharing the old events avoids deep-copying a long transcript on
+	// every turn.
+	history := append([]Event(nil), sess.History...)
 	renderedHistory, warnings := vcontext.RenderHistory(vcontext.ConfigurationHistory(history, r.Model), caps)
 	trace := []string{}
 	allReasoning := ""
