@@ -33,6 +33,7 @@ type CompressionResult struct {
 
 type CompressionRequestOptions struct {
 	PromptCacheKey   string
+	TranscriptFooter string
 	Tools            []provider.ToolDef
 	Root             string
 	FileReader       FileReader
@@ -123,6 +124,12 @@ func CompressConversation(ctx stdctx.Context, p provider.Provider, model ModelRe
 	}
 
 	transcript := userAssistantTranscript(events)
+	if opts.TranscriptFooter != "" {
+		if transcript != "" {
+			transcript += "\n\n"
+		}
+		transcript += opts.TranscriptFooter
+	}
 	originalTokens := EstimateTokens(ActiveHistory(events))
 	nextHistory := CloneEvents(events)
 	nextHistory = append(nextHistory, CompressionBoundaryEventWithFiles(compressedSummary, transcript, retainedFiles))
@@ -518,9 +525,20 @@ func FormatEventsForCompression(events []Event) string {
 
 const transcriptMaxChars = 5000
 
+func lastTextEvent(events []Event, kind EventKind) int {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Kind == kind && strings.TrimSpace(transcriptContent(events[i].Content)) != "" {
+			return i
+		}
+	}
+	return -1
+}
+
 func userAssistantTranscript(events []Event) string {
+	lastUser := lastTextEvent(events, EventKindUser)
+	lastAssistant := lastTextEvent(events, EventKindAssistant)
 	var b strings.Builder
-	for _, ev := range events {
+	for i, ev := range events {
 		var role string
 		switch ev.Kind {
 		case EventKindUser:
@@ -530,19 +548,22 @@ func userAssistantTranscript(events []Event) string {
 		default:
 			continue
 		}
-		text := strings.TrimSpace(transcriptContent(ev.Content))
+		text := transcriptContent(ev.Content)
+		if i != lastUser && i != lastAssistant {
+			text = strings.TrimSpace(text)
+			if len(text) > transcriptMaxChars {
+				text = text[:transcriptMaxChars] + "…"
+			}
+		}
 		if text == "" {
 			continue
-		}
-		if len(text) > transcriptMaxChars {
-			text = text[:transcriptMaxChars] + "…"
 		}
 		b.WriteString(role)
 		b.WriteString(": ")
 		b.WriteString(text)
 		b.WriteString("\n")
 	}
-	return strings.TrimSpace(b.String())
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 func transcriptContent(content any) string {
@@ -589,7 +610,7 @@ func formatContentForCompression(content any) string {
 }
 
 func compressionUserRequest(retainFiles bool) string {
-	prompt := `This is a context-compression handoff. After you respond, all prior tool calls, tool outputs, reasoning, and earlier compressed context will be discarded and unavailable. A transcript of prior user and assistant messages is carried over automatically below your summary (individual messages over 5,000 characters are truncated).
+	prompt := `This is a context-compression handoff. After you respond, all prior tool calls, tool outputs, reasoning, and earlier compressed context will be discarded and unavailable. A transcript of prior user and assistant messages is carried over automatically below your summary (the latest non-empty user and assistant messages are preserved in full; older messages are truncated at 5,000 bytes).
 
 Do NOT reproduce, paraphrase at length, or carry over the user/assistant transcript verbatim or equivalent — that is already included automatically. Focus on distilling critical details, decisions, and findings from tool calls, outputs, and long/truncated messages so nothing required to continue accurately is lost.
 
