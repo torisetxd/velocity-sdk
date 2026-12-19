@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
-	"unsafe"
 
 	"github.com/tiktoken-go/tokenizer"
 )
@@ -16,9 +15,7 @@ const (
 )
 
 // TruncateText tokenizes the whole input, which is too slow to repeat on every
-// request for tool output already in the history. The cache is keyed by the
-// input string's backing array, length and budget: a live string is immutable,
-// so the same address and length is the same text.
+// request for tool output already in the history.
 const (
 	truncateCacheMaxEntryBytes = 1 << 20
 	truncateCacheMaxBytes      = 32 << 20
@@ -26,15 +23,13 @@ const (
 )
 
 type truncateKey struct {
-	ptr    uintptr
-	length int
+	input  string
 	budget int
 }
 
 type truncateEntry struct {
-	input string
-	out   string
-	info  TruncateInfo
+	out  string
+	info TruncateInfo
 }
 
 var (
@@ -47,12 +42,15 @@ func truncateCacheGet(s string, budget int) (string, TruncateInfo, bool) {
 	if len(s) == 0 || len(s) > truncateCacheMaxEntryBytes {
 		return "", TruncateInfo{}, false
 	}
-	key := truncateKey{ptr: uintptr(unsafe.Pointer(unsafe.StringData(s))), length: len(s), budget: budget}
+	key := truncateKey{input: s, budget: budget}
 	truncateMu.RLock()
 	entry, ok := truncateEntries[key]
 	truncateMu.RUnlock()
 	if !ok {
 		return "", TruncateInfo{}, false
+	}
+	if !entry.info.Truncated {
+		return s, entry.info, true
 	}
 	return entry.out, entry.info, true
 }
@@ -61,17 +59,25 @@ func truncateCachePut(s string, budget int, out string, info TruncateInfo) {
 	if len(s) == 0 || len(s) > truncateCacheMaxEntryBytes {
 		return
 	}
-	key := truncateKey{ptr: uintptr(unsafe.Pointer(unsafe.StringData(s))), length: len(s), budget: budget}
-	truncateMu.Lock()
-	if _, exists := truncateEntries[key]; !exists {
-		if len(truncateEntries) >= truncateCacheMaxEntries || truncateBytes+len(s) > truncateCacheMaxBytes {
-			truncateEntries = map[truncateKey]truncateEntry{}
-			truncateBytes = 0
-		}
-		truncateEntries[key] = truncateEntry{input: s, out: out, info: info}
-		truncateBytes += len(s)
+	if !info.Truncated {
+		out = ""
 	}
-	truncateMu.Unlock()
+	cost := len(s) + len(out)
+	if cost > truncateCacheMaxBytes {
+		return
+	}
+	key := truncateKey{input: strings.Clone(s), budget: budget}
+	truncateMu.Lock()
+	defer truncateMu.Unlock()
+	if _, exists := truncateEntries[key]; exists {
+		return
+	}
+	if len(truncateEntries) >= truncateCacheMaxEntries || truncateBytes+cost > truncateCacheMaxBytes {
+		truncateEntries = map[truncateKey]truncateEntry{}
+		truncateBytes = 0
+	}
+	truncateEntries[key] = truncateEntry{out: out, info: info}
+	truncateBytes += cost
 }
 
 var (

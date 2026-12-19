@@ -7,66 +7,58 @@ import (
 	"hash/crc32"
 	"strings"
 	"sync"
-	"unsafe"
 )
 
 // Image payloads in the history are re-validated on every request, and
 // decoding, checksumming and re-encoding a megabyte of base64 costs more than
-// the rest of the request. The cache is keyed by the input string's backing
-// array and length: a live string is immutable, so the same address and length
-// is the same URL.
+// the rest of the request.
 const (
 	repairCacheMaxBytes   = 64 << 20
 	repairCacheMaxEntries = 4096
 )
 
-type repairKey struct {
-	ptr uintptr
-	n   int
-}
-
-type repairEntry struct {
-	input  string
-	output string
-}
-
 var (
 	repairMu      sync.Mutex
-	repairEntries = map[repairKey]repairEntry{}
+	repairEntries = map[string]string{}
 	repairBytes   int
 )
 
+const pngDataPrefix = "data:image/png;base64,"
+
 func repairImageDataURL(url string) string {
-	if len(url) == 0 {
+	if !strings.HasPrefix(url, pngDataPrefix) {
 		return url
 	}
-	key := repairKey{ptr: uintptr(unsafe.Pointer(unsafe.StringData(url))), n: len(url)}
 	repairMu.Lock()
-	entry, ok := repairEntries[key]
+	out, ok := repairEntries[url]
 	repairMu.Unlock()
-	if ok {
-		return entry.output
-	}
-	out := repairImageDataURLUncached(url)
-	repairMu.Lock()
-	if _, exists := repairEntries[key]; !exists {
-		if len(repairEntries) >= repairCacheMaxEntries || repairBytes+len(url)+len(out) > repairCacheMaxBytes {
-			repairEntries = map[repairKey]repairEntry{}
-			repairBytes = 0
+	if !ok {
+		out = repairImageDataURLUncached(url)
+		if out == url {
+			out = ""
 		}
-		repairEntries[key] = repairEntry{input: url, output: out}
-		repairBytes += len(url) + len(out)
+		if cost := len(url) + len(out); cost <= repairCacheMaxBytes {
+			key := strings.Clone(url)
+			repairMu.Lock()
+			if _, exists := repairEntries[key]; !exists {
+				if len(repairEntries) >= repairCacheMaxEntries || repairBytes+cost > repairCacheMaxBytes {
+					repairEntries = map[string]string{}
+					repairBytes = 0
+				}
+				repairEntries[key] = out
+				repairBytes += cost
+			}
+			repairMu.Unlock()
+		}
 	}
-	repairMu.Unlock()
+	if out == "" {
+		return url
+	}
 	return out
 }
 
 func repairImageDataURLUncached(url string) string {
-	const prefix = "data:image/png;base64,"
-	if !strings.HasPrefix(url, prefix) {
-		return url
-	}
-	data, err := base64.StdEncoding.DecodeString(strings.Map(dropWhitespace, url[len(prefix):]))
+	data, err := base64.StdEncoding.DecodeString(strings.Map(dropWhitespace, url[len(pngDataPrefix):]))
 	if err != nil {
 		return url
 	}
@@ -74,7 +66,7 @@ func repairImageDataURLUncached(url string) string {
 	if fixed == nil {
 		return url
 	}
-	return prefix + base64.StdEncoding.EncodeToString(fixed)
+	return pngDataPrefix + base64.StdEncoding.EncodeToString(fixed)
 }
 
 func dropWhitespace(r rune) rune {
