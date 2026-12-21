@@ -78,5 +78,5 @@ func (a acpActivity) observe(s *acpStream, u acpUpdate) bool {
 	if !task.host && (!task.internalRead || task.call.Status == "failed" || task.call.Status == "cancelled") {
 		s.push(StreamEvent{ACPTool: &task.call})
 	}
-	return done && seen && !task.host && len(a) == 0
+	return done && seen && len(a) == 0
 }

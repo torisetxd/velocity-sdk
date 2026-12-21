@@ -26,8 +26,9 @@ const hostToolServerName = "host"
 // result, which is sent back to the model as tool output.
 type AgentToolBridge struct {
 	Definitions func(ctx context.Context) []ToolDef
-	Steer       func(ctx context.Context) []map[string]any
-	Delivered   func() []ChatMessage
+	// Steer drains content blocks for a new user prompt, separate from tool output.
+	Steer     func(ctx context.Context) []map[string]any
+	Delivered func() []ChatMessage
 	// BindRapidSteer installs a live prompt wakeup while supported, then clears it with nil.
 	BindRapidSteer func(func(context.Context) bool)
 	Execute        func(ctx context.Context, call ToolCall) any

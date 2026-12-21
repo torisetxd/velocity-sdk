@@ -66,11 +66,11 @@ func (a *acpSteering) notify(ctx context.Context) bool {
 
 func (a *acpSteering) prompt(rapid bool) ([]map[string]any, error) {
 	s := a.stream
-	note := s.lease.bridge.Steer(s.ctx)
-	if len(note) == 0 {
+	prompt := s.lease.bridge.Steer(s.ctx)
+	if len(prompt) == 0 {
 		return nil, nil
 	}
-	blocks, err := s.conn.init.promptBlocks("", nil, claudeBlocks(note))
+	blocks, err := s.conn.init.promptBlocks("", nil, claudeBlocks(prompt))
 	if err == nil && rapid {
 		a.bindTools()
 	}
