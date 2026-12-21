@@ -28,7 +28,9 @@ type AgentToolBridge struct {
 	Definitions func(ctx context.Context) []ToolDef
 	Steer       func(ctx context.Context) []map[string]any
 	Delivered   func() []ChatMessage
-	Execute     func(ctx context.Context, call ToolCall) any
+	// BindRapidSteer installs a live prompt wakeup while supported, then clears it with nil.
+	BindRapidSteer func(func(context.Context) bool)
+	Execute        func(ctx context.Context, call ToolCall) any
 }
 
 type agentToolBridgeKey struct{}

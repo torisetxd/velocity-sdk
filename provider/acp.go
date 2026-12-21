@@ -140,12 +140,22 @@ func (p *acpProvider) StreamChat(ctx context.Context, req ChatRequest) (ChatStre
 	if err != nil {
 		return nil, err
 	}
+	stream := &acpStream{conn: conn, id: conn.sessionID, ctx: streamCtx, cancel: cancel, events: make(chan StreamEvent, 256), updates: make(chan acpUpdate), done: make(chan struct{}), tools: p.options.OnTool, approve: p.options.Approve, lease: lease}
+	stream.steering = stream.bindSteering()
+	defer func() {
+		if !ready {
+			stream.steering.close()
+			close(stream.done)
+		}
+	}()
+	if err := streamCtx.Err(); err != nil {
+		return nil, err
+	}
 	if lease.path != "" {
 		if err := os.Remove(lease.acpPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 	}
-	stream := &acpStream{conn: conn, id: conn.sessionID, ctx: streamCtx, cancel: cancel, events: make(chan StreamEvent, 256), updates: make(chan acpUpdate), done: make(chan struct{}), tools: p.options.OnTool, approve: p.options.Approve, lease: lease}
 	conn.register(stream.id, stream)
 	ready = true
 	go stream.prompt(blocks, prior, tail)

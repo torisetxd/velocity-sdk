@@ -23,6 +23,7 @@ type acpStream struct {
 	approve   ACPApprover
 	approvals atomic.Int32
 	lease     *hostedLease
+	steering  *acpSteering
 	reply     strings.Builder
 	err       error
 }
@@ -51,7 +52,10 @@ func (s *acpStream) prompt(blocks []map[string]any, prior []claudeTurn, tail []m
 	if s.conn.init.antigravity() {
 		logs = watchAGY(s.ctx, s.id)
 	}
-	if s.lease.tools != nil {
+	defer s.steering.close()
+	if s.steering.wake != nil {
+		s.steering.bindTools()
+	} else if s.lease.tools != nil {
 		s.lease.tools.bind(s.ctx, s.lease.bridge.Execute)
 	}
 	s.err = s.run(blocks, logs)
@@ -121,6 +125,8 @@ func (s *acpStream) stopReason(raw json.RawMessage) error {
 }
 
 func (s *acpStream) run(blocks []map[string]any, logs []agyLog) error {
+	steering := s.steering
+	var rapid <-chan chan struct{}
 	answers := make(chan error)
 	pending := 1
 	go s.request(blocks, answers)
@@ -164,7 +170,24 @@ func (s *acpStream) run(blocks []map[string]any, logs []agyLog) error {
 				return nil
 			}
 			hold = time.After(30 * time.Minute)
+		case ack := <-rapid:
+			steer, err := steering.prompt(true)
+			close(ack)
+			if err != nil {
+				return err
+			}
+			if len(steer) > 0 {
+				pending++
+				wake, hold = nil, nil
+				timer.Reset(inactivity)
+				go s.request(steer, answers)
+			}
 		case u := <-s.updates:
+			// AGY can reorder concurrent prompts until it starts work on the first.
+			switch u.SessionUpdate {
+			case acpUpdateAgentMessage, acpUpdateAgentThought, acpUpdateToolCall, acpUpdateToolCallState:
+				rapid = steering.wake
+			}
 			timer.Reset(inactivity)
 			switch u.SessionUpdate {
 			case acpUpdateAgentMessage, acpUpdateAgentThought:
@@ -189,11 +212,11 @@ func (s *acpStream) run(blocks []map[string]any, logs []agyLog) error {
 			case acpUpdateToolCall, acpUpdateToolCallState:
 				boundary := active.observe(s, u)
 				if pending > 0 && boundary && s.canSteer() {
-					if note := s.lease.bridge.Steer(s.ctx); len(note) > 0 {
-						steer, err := s.conn.init.promptBlocks("", nil, claudeBlocks(note))
-						if err != nil {
-							return err
-						}
+					steer, err := steering.prompt(false)
+					if err != nil {
+						return err
+					}
+					if len(steer) > 0 {
 						pending++
 						go s.request(steer, answers)
 					}

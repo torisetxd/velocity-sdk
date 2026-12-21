@@ -39,6 +39,9 @@ func IsTurnInterrupted(ctx context.Context) bool {
 	if ctx == nil || ctx.Err() == nil {
 		return false
 	}
+	if errors.Is(context.Cause(ctx), provider.ErrToolInterrupted) {
+		return true
+	}
 	state, ok := ctx.Value(turnInterruptKey{}).(*turnInterruptState)
 	if !ok || state == nil {
 		return false
