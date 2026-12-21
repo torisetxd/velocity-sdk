@@ -47,6 +47,27 @@ func AgentToolBridgeFromContext(ctx context.Context) (AgentToolBridge, bool) {
 	return bridge, ok
 }
 
+type steerSignal chan chan struct{}
+
+// Wait for the prompt loop to drain the queue before the caller resumes.
+func (signal steerSignal) notify(ctx context.Context, done <-chan struct{}) bool {
+	ack := make(chan struct{})
+	select {
+	case signal <- ack:
+	case <-ctx.Done():
+		return false
+	case <-done:
+		return false
+	}
+	select {
+	case <-ack:
+		return true
+	case <-ctx.Done():
+	case <-done:
+	}
+	return false
+}
+
 // hostToolBridge serves the host's tools to a hosted agent over a loopback MCP
 // endpoint. Only the active turn may execute calls. Every hosted provider reaches the
 // host's tools this way.
@@ -61,6 +82,7 @@ type hostToolBridge struct {
 	defs     []ToolDef
 	byName   map[string]ToolDef
 	execute  func(context.Context, ToolCall) any
+	boundary steerSignal
 	server   *http.Server
 	listener net.Listener
 	token    string
@@ -271,29 +293,34 @@ func (t *hostToolBridge) callResult(params json.RawMessage) map[string]any {
 	return claudeAgentToolText(output, strings.HasPrefix(strings.TrimSpace(output), "tool error:"))
 }
 
-func (t *hostToolBridge) bind(ctx context.Context, execute func(context.Context, ToolCall) any) {
+func (t *hostToolBridge) bind(ctx context.Context, execute func(context.Context, ToolCall) any, boundary steerSignal) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.ctx, t.execute = ctx, execute
+	t.ctx, t.execute, t.boundary = ctx, execute, boundary
 }
 
 func (t *hostToolBridge) unbind() {
-	t.bind(nil, nil)
+	t.bind(nil, nil, nil)
 	t.calls.Wait()
 }
 
 func (t *hostToolBridge) run(name, arguments string) (output any) {
 	t.mu.Lock()
-	ctx, execute := t.ctx, t.execute
+	ctx, execute, boundary := t.ctx, t.execute, t.boundary
 	if ctx == nil || ctx.Err() != nil || execute == nil {
 		t.mu.Unlock()
 		return "tool error: no active Velocity turn"
 	}
 	t.running.Add(1)
-	defer t.running.Add(-1)
 	t.calls.Add(1)
 	t.mu.Unlock()
 	defer t.calls.Done()
+	defer func() {
+		if t.running.Add(-1) == 0 && boundary != nil && ctx.Err() == nil {
+			// Hold the last MCP response until the harness has queued any new input.
+			boundary.notify(ctx, nil)
+		}
+	}()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			output = fmt.Sprintf("tool error: %s panicked: %v", name, recovered)

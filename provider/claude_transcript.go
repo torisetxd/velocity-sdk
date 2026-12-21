@@ -148,7 +148,7 @@ func (t *claudeTranscript) encode() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// commitPrompt writes the noted prompt, if any, ahead of the run's own records.
+// commitPrompt records any new user input ahead of the assistant's reply.
 func (t *claudeTranscript) commitPrompt() error {
 	prompt := t.pendingPrompt
 	t.pendingPrompt = nil

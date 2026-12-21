@@ -56,11 +56,11 @@ func (s *acpStream) prompt(blocks []map[string]any, prior []claudeTurn, tail []m
 	if s.steering.wake != nil {
 		s.steering.bindTools()
 	} else if s.lease.tools != nil {
-		s.lease.tools.bind(s.ctx, s.lease.bridge.Execute)
+		s.lease.tools.bind(s.ctx, s.lease.bridge.Execute, nil)
 	}
 	s.err = s.run(blocks, logs)
 	if s.lease.tools != nil {
-		s.lease.tools.bind(nil, nil)
+		s.lease.tools.bind(nil, nil, nil)
 	}
 	if s.ctx.Err() == nil {
 		if err := agyFailure(s.ctx, logs); err != nil {

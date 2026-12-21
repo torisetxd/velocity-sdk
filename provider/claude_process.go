@@ -124,6 +124,21 @@ func (p *claudeProcess) close() {
 	}
 }
 
+func (p *claudeProcess) sendPrompt(blocks []map[string]any, closeInput bool) <-chan error {
+	sent := make(chan error, 1)
+	go func() {
+		err := json.NewEncoder(p.stdin).Encode(map[string]any{
+			"type": "user", "session_id": "", "parent_tool_use_id": nil,
+			"message": claudeTurn{Role: "user", Content: blocks},
+		})
+		if closeInput {
+			_ = p.stdin.Close()
+		}
+		sent <- err
+	}()
+	return sent
+}
+
 type claudeAgentStream struct {
 	events chan StreamEvent
 	done   chan struct{}
@@ -158,17 +173,15 @@ func (s *claudeAgentStream) pump(ctx context.Context, p *claudeProcess, l *hoste
 		s.err = ctx.Err()
 		return
 	}
+	var boundary, ready steerSignal
 	if l.tools != nil {
-		l.tools.bind(ctx, l.bridge.Execute)
-	}
-	sent := make(chan error, 1)
-	go func() {
-		err := json.NewEncoder(p.stdin).Encode(map[string]any{"type": "user", "session_id": "", "parent_tool_use_id": nil, "message": claudeTurn{Role: "user", Content: prompt}})
-		if t == nil {
-			_ = p.stdin.Close()
+		if l.bridge.Steer != nil {
+			boundary = make(steerSignal)
 		}
-		sent <- err
-	}()
+		l.tools.bind(ctx, l.bridge.Execute, boundary)
+	}
+	var ack chan struct{}
+	sent := p.sendPrompt(prompt, t == nil && boundary == nil)
 	decoder := claudeAgentDecoder{stream: s, ctx: ctx, transcript: t, started: time.Now()}
 	const silence = 15 * time.Minute
 	timer := time.NewTimer(silence)
@@ -190,6 +203,26 @@ func (s *claudeAgentStream) pump(ctx context.Context, p *claudeProcess, l *hoste
 				s.err = fmt.Errorf("claude agent: send prompt: %w", err)
 				return
 			}
+			if ack != nil {
+				close(ack)
+			}
+			sent = nil
+			ready = boundary
+		case ack = <-ready:
+			blocks := claudeBlocks(l.bridge.Steer(ctx))
+			if len(blocks) == 0 {
+				close(ack)
+				continue
+			}
+			if !claudeImagesFit(nil, blocks) {
+				s.err = errors.New("claude agent: too many or too large images; reduce current attachments")
+				return
+			}
+			if t != nil {
+				decoder.steer = append(decoder.steer, blocks...)
+			}
+			ready = nil
+			sent = p.sendPrompt(blocks, false)
 		case line, ok := <-p.lines:
 			if !ok {
 				if detail := strings.TrimSpace(p.stderr.String()); detail != "" {
@@ -206,12 +239,12 @@ func (s *claudeAgentStream) pump(ctx context.Context, p *claudeProcess, l *hoste
 		}
 	}
 	if l.tools != nil {
-		l.tools.bind(nil, nil)
+		l.tools.bind(nil, nil, nil)
 	}
 	if s.err != nil || ctx.Err() != nil || t == nil || !decoder.emitted {
 		return
 	}
-	if len(t.records) == 0 || t.records[len(t.records)-1].Type != "assistant" {
+	if len(decoder.steer) != 0 || len(t.records) == 0 || t.records[len(t.records)-1].Type != "assistant" {
 		return
 	}
 	if err := t.flush(l.historyAfter(prior, tail, decoder.reply.String())); err != nil {

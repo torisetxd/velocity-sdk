@@ -97,6 +97,7 @@ type claudeAgentRateLimit struct {
 type claudeAgentDecoder struct {
 	stream         *claudeAgentStream
 	transcript     *claudeTranscript
+	steer          []map[string]any
 	ctx            context.Context
 	sawResult      bool
 	sawDelta       bool
@@ -181,7 +182,12 @@ func (d *claudeAgentDecoder) record(envelope claudeAgentEnvelope) {
 	if transcript.seen(envelope.UUID) {
 		return
 	}
-	if err := transcript.commitPrompt(); err != nil {
+	// Steers are written before the last MCP response. Keep them behind the
+	// tool results even if the earlier assistant message is still buffered.
+	if envelope.Type == "user" {
+		transcript.pendingPrompt = append(transcript.pendingPrompt, d.steer...)
+		d.steer = nil
+	} else if err := transcript.commitPrompt(); err != nil {
 		d.stream.setError(err)
 		return
 	}
