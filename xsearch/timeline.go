@@ -15,9 +15,9 @@ const (
 )
 
 type Options struct {
-	Mode   Mode
-	Count  int
-	Cursor string
+	Mode   Mode   `json:"mode,omitempty"`
+	Count  int    `json:"count,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
 }
 
 func (o *Options) normalize() error {
