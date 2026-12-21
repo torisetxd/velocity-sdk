@@ -3,14 +3,17 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
 type acpTask struct {
-	call         ACPToolCall
-	host, daemon bool
+	call                       ACPToolCall
+	host, daemon, internalRead bool
 }
 type acpActivity map[string]acpTask
+
+var agyInternalRead = regexp.MustCompile(`(?:^|/)antigravity-cli/(?:mcp/host/(?:[^/]+\.json|instructions\.md)|brain/[^/]+/\.system_generated/steps/[0-9]+/media_[0-9]+\.[^/]+)$`)
 
 func (a acpActivity) awaitingWake() bool {
 	for _, task := range a {
@@ -59,6 +62,10 @@ func (a acpActivity) observe(s *acpStream, u acpUpdate) bool {
 	if s.lease.tools != nil && (strings.HasPrefix(task.call.Title, "Run mcp_host_") || args.ServerName == hostToolServerName) {
 		task.host = true
 	}
+	if task.call.Kind == "read" && s.conn.init.antigravity() {
+		title := strings.TrimPrefix(task.call.Title, "File ")
+		task.internalRead = task.internalRead || agyInternalRead.MatchString(strings.ReplaceAll(title, `\`, "/"))
+	}
 	done := u.Status == "completed" || u.Status == "failed" || u.Status == "cancelled"
 	if done {
 		delete(a, id)
@@ -68,7 +75,7 @@ func (a acpActivity) observe(s *acpStream, u acpUpdate) bool {
 	if s.tools != nil {
 		s.tools(task.call)
 	}
-	if !task.host {
+	if !task.host && (!task.internalRead || task.call.Status == "failed" || task.call.Status == "cancelled") {
 		s.push(StreamEvent{ACPTool: &task.call})
 	}
 	return done && seen && !task.host && len(a) == 0

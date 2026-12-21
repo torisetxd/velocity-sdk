@@ -31,8 +31,8 @@ func (p *acpProgress) update(r Runner, call provider.ACPToolCall) {
 		return
 	}
 	(*p)[id] = call.Status
-	if call.Status != "" {
-		r.emitToolOutput(ToolOutput{ToolCallID: id, Text: call.Status + "\n", Done: acpFinished(call.Status)})
+	if acpFinished(call.Status) {
+		r.emitToolOutput(ToolOutput{ToolCallID: id, Text: call.Status + "\n", Done: true})
 	}
 }
 
