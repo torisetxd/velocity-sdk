@@ -3,15 +3,13 @@ package websearch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	vcontext "velocitylabs.cc/sdk/context"
+	"velocitylabs.cc/sdk/internal/parallel"
 )
 
 type Options struct {
@@ -23,14 +21,6 @@ type Options struct {
 	Freshness   string
 	TokenBudget int
 	Censor      func(string) string
-}
-
-type bearerTransport string
-
-func (key bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.Header.Set("Authorization", "Bearer "+string(key))
-	return http.DefaultTransport.RoundTrip(req)
 }
 
 // Search returns numbered results with URLs, publication dates and excerpts.
@@ -52,13 +42,6 @@ func Search(ctx context.Context, query string, opts Options) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	key := strings.TrimSpace(opts.APIKey)
-	result, err := callParallel(ctx, key, objective, query)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("Parallel search: %w", ctx.Err())
-		}
-		return "", errors.New("Parallel search failed; check connectivity, rate limits and any configured API key")
-	}
 	clean := func(text string) string {
 		if key != "" {
 			text = strings.ReplaceAll(text, key, "[redacted]")
@@ -68,20 +51,9 @@ func Search(ctx context.Context, query string, opts Options) (string, error) {
 		}
 		return text
 	}
-	var data []byte
-	if result.StructuredContent != nil && !result.IsError {
-		data, err = json.Marshal(result.StructuredContent)
-		if err != nil {
-			return "", fmt.Errorf("invalid Parallel search response: %w", err)
-		}
-	} else if len(result.Content) > 0 {
-		if text, ok := result.Content[0].(*mcp.TextContent); ok {
-			data = []byte(text.Text)
-		}
-	}
-	if result.IsError {
-		msg := []rune(clean(string(data)))
-		return "", fmt.Errorf("Parallel search: %s", string(msg[:min(500, len(msg))]))
+	hits, err := parallel.Search(ctx, key, objective, query, clean)
+	if err != nil {
+		return "", err
 	}
 	count := opts.Count
 	if count <= 0 || count > 10 {
@@ -91,21 +63,10 @@ func Search(ctx context.Context, query string, opts Options) (string, error) {
 	if budget <= 0 {
 		budget = vcontext.DefaultModelTokenBudget
 	}
-	var response struct {
-		Results []struct {
-			Title    string   `json:"title"`
-			URL      string   `json:"url"`
-			Date     string   `json:"publish_date"`
-			Excerpts []string `json:"excerpts"`
-		} `json:"results"`
-	}
-	if json.Unmarshal(data, &response) != nil || response.Results == nil {
-		return "", errors.New("invalid Parallel search response")
-	}
-	if len(response.Results) == 0 {
+	if len(hits) == 0 {
 		return "No search results found.", nil
 	}
-	results := response.Results[:min(count, len(response.Results))]
+	results := hits[:min(count, len(hits))]
 	var b strings.Builder
 	for i, r := range results {
 		fmt.Fprintf(&b, "%d. %s\n   URL: %s\n", i+1, r.Title, r.URL)
@@ -116,21 +77,4 @@ func Search(ctx context.Context, query string, opts Options) (string, error) {
 		b.WriteString(excerpt + "\n\n")
 	}
 	return clean(strings.TrimSpace(b.String())), nil
-}
-
-func callParallel(ctx context.Context, key, objective, query string) (*mcp.CallToolResult, error) {
-	httpClient := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if key != "" {
-		httpClient.Transport = bearerTransport(key)
-	}
-	transport := &mcp.StreamableClientTransport{
-		Endpoint: "https://mcp.parallel.ai/mcp", HTTPClient: httpClient, MaxRetries: -1, DisableStandaloneSSE: true,
-	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "velocity-sdk", Version: "1"}, nil)
-	session, err := client.Connect(ctx, transport, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer session.Close()
-	return session.CallTool(ctx, &mcp.CallToolParams{Name: ToolName, Arguments: map[string]any{"objective": objective, "search_queries": []string{query}}})
 }
