@@ -32,6 +32,8 @@ type Client struct {
 	CSRFToken string `json:"-"`
 	// CacheTTL defaults to 30 seconds. A negative value disables result caching.
 	CacheTTL time.Duration
+	// DisableIndex prevents signed-out keyword searches from contacting Parallel.
+	DisableIndex bool
 
 	sessions cache[*webSession]
 	profiles cache[Profile]
