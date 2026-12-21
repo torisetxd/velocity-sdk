@@ -30,6 +30,7 @@ func (r acpInitializeResult) promptBlocks(prefix string, prior []claudeTurn, tai
 			text.Reset()
 		}
 	}
+	agy := r.antigravity()
 	bytes := 0
 	for _, b := range replayClaudeTurns(prior, tail) {
 		if b["type"] != "image" {
@@ -45,11 +46,18 @@ func (r acpInitializeResult) promptBlocks(prefix string, prior []claudeTurn, tai
 		if data == "" || !strings.HasPrefix(mime, "image/") {
 			return nil, fmt.Errorf("acp: attach a local image, not a remote URL")
 		}
-		flush()
+		if !agy {
+			flush()
+		}
 		bytes += len(data) * 3 / 4
 		blocks = append(blocks, map[string]any{"type": "image", "data": data, "mimeType": mime})
 	}
-	flush()
+	// Keep the request and trailing attachment notes in one AGY text block.
+	if agy && text.Len() > 0 {
+		blocks = append([]map[string]any{claudeText(text.String())}, blocks...)
+	} else {
+		flush()
+	}
 	for _, block := range blocks {
 		if s, ok := block["text"].(string); ok {
 			bytes += len(s)
