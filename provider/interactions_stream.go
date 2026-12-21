@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,12 +33,20 @@ const (
 )
 
 type interactionsUsage struct {
-	TotalInputTokens   int `json:"total_input_tokens"`
-	InitialInputTokens int `json:"initial_input_tokens"`
-	TotalOutputTokens  int `json:"total_output_tokens"`
-	TotalThoughtTokens int `json:"total_thought_tokens"`
-	TotalCachedTokens  int `json:"total_cached_tokens"`
-	TotalTokens        int `json:"total_tokens"`
+	TotalInputTokens   int  `json:"total_input_tokens"`
+	InitialInputTokens int  `json:"initial_input_tokens"`
+	TotalOutputTokens  int  `json:"total_output_tokens"`
+	TotalThoughtTokens *int `json:"total_thought_tokens"`
+	ThoughtsTokenCount *int `json:"thoughtsTokenCount"`
+	TotalCachedTokens  int  `json:"total_cached_tokens"`
+	TotalTokens        int  `json:"total_tokens"`
+}
+
+func (u interactionsUsage) outputTokens() int {
+	if thoughts := cmp.Or(u.TotalThoughtTokens, u.ThoughtsTokenCount); thoughts != nil {
+		return u.TotalOutputTokens + *thoughts
+	}
+	return u.TotalOutputTokens
 }
 
 // contextTokens estimates the prompt-plus-generation size. total_input_tokens
@@ -47,7 +56,7 @@ func (u interactionsUsage) contextTokens() int {
 	if u.InitialInputTokens > 0 {
 		input = u.InitialInputTokens
 	}
-	if total := input + u.TotalOutputTokens + u.TotalThoughtTokens; total > 0 {
+	if total := input + u.outputTokens(); total > 0 {
 		return total
 	}
 	return u.TotalTokens
@@ -55,10 +64,11 @@ func (u interactionsUsage) contextTokens() int {
 
 func (u interactionsUsage) tokenUsage() *TokenUsage {
 	usage := TokenUsage{
-		InputTokens:  u.TotalInputTokens,
-		OutputTokens: u.TotalOutputTokens + u.TotalThoughtTokens,
-		TotalTokens:  u.contextTokens(),
-		CachedTokens: u.TotalCachedTokens,
+		InputTokens:     u.TotalInputTokens,
+		OutputTokens:    u.outputTokens(),
+		ReasoningTokens: cmp.Or(u.TotalThoughtTokens, u.ThoughtsTokenCount),
+		TotalTokens:     u.contextTokens(),
+		CachedTokens:    u.TotalCachedTokens,
 	}
 	if usage == (TokenUsage{}) {
 		return nil

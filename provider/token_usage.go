@@ -1,5 +1,7 @@
 package provider
 
+import "cmp"
+
 const (
 	UsageMetadataKey         = "usage"
 	ContextTokensMetadataKey = "context_tokens"
@@ -11,18 +13,25 @@ type TokenUsage struct {
 	TotalTokens      int `json:"total_tokens,omitempty"`
 	CachedTokens     int `json:"cached_tokens,omitempty"`
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+	// ReasoningTokens is included in OutputTokens. Nil means the provider did not report it.
+	ReasoningTokens *int `json:"reasoning_tokens,omitempty"`
 	// Cost is the provider-reported charge in USD (OpenRouter's usage.cost).
 	// Zero means the provider did not report one.
 	Cost float64 `json:"cost,omitempty"`
 }
 
 type tokenUsageDetails struct {
-	CachedTokens     int `json:"cached_tokens"`
-	CacheReadTokens  int `json:"cache_read_tokens"`
-	CacheWriteTokens int `json:"cache_write_tokens"`
+	ReasoningTokens  *int `json:"reasoning_tokens"`
+	CachedTokens     int  `json:"cached_tokens"`
+	CacheReadTokens  int  `json:"cache_read_tokens"`
+	CacheWriteTokens int  `json:"cache_write_tokens"`
 }
 
 type tokenUsagePayload struct {
+	OutputTokensDetails      tokenUsageDetails `json:"output_tokens_details"`
+	CompletionTokensDetails  tokenUsageDetails `json:"completion_tokens_details"`
+	ReasoningTokens          *int              `json:"reasoning_tokens"`
+	ReasoningOutputTokens    *int              `json:"reasoning_output_tokens"`
 	PromptCacheHitTokens     int               `json:"prompt_cache_hit_tokens"`
 	PromptTokens             int               `json:"prompt_tokens"`
 	CompletionTokens         int               `json:"completion_tokens"`
@@ -38,6 +47,7 @@ type tokenUsagePayload struct {
 
 func (u tokenUsagePayload) normalized() *TokenUsage {
 	usage := TokenUsage{
+		ReasoningTokens:  cmp.Or(u.OutputTokensDetails.ReasoningTokens, u.CompletionTokensDetails.ReasoningTokens, u.ReasoningTokens, u.ReasoningOutputTokens),
 		InputTokens:      firstPositive(u.InputTokens, u.PromptTokens),
 		OutputTokens:     firstPositive(u.OutputTokens, u.CompletionTokens),
 		TotalTokens:      u.TotalTokens,
@@ -64,6 +74,9 @@ func TokenUsageMetadata(usage *TokenUsage) map[string]any {
 	}
 	if usage.OutputTokens > 0 {
 		values["output_tokens"] = usage.OutputTokens
+	}
+	if usage.ReasoningTokens != nil && *usage.ReasoningTokens >= 0 {
+		values["reasoning_tokens"] = *usage.ReasoningTokens
 	}
 	if usage.TotalTokens > 0 {
 		values["total_tokens"] = usage.TotalTokens
