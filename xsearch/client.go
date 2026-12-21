@@ -59,47 +59,62 @@ func (c *cache[T]) lookup(key string) (T, bool) {
 	return e.value, ok && time.Now().Before(e.expires)
 }
 
+var errLoadCanceled = errors.New("xsearch: shared request owner canceled")
+
 func (c *cache[T]) get(ctx context.Context, key string, ttl time.Duration, load func() (T, error)) (T, error) {
 	var zero T
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	if v, ok := c.lookup(key); ok {
-		return v, nil
-	}
-	done := c.group.DoChan(key, func() (any, error) {
+	fetch := func() (any, error) {
 		if v, ok := c.lookup(key); ok {
 			return v, nil
 		}
 		v, err := load()
+		if err != nil && ctx.Err() != nil {
+			return nil, errLoadCanceled
+		}
 		if err == nil && ttl > 0 {
-			c.mu.Lock()
-			if c.items == nil {
-				c.items = make(map[string]entry[T])
-			}
-			if len(c.items) >= 128 {
-				var oldest string
-				for k, item := range c.items {
-					if oldest == "" || item.expires.Before(c.items[oldest].expires) {
-						oldest = k
-					}
-				}
-				delete(c.items, oldest)
-			}
-			c.items[key] = entry[T]{v, time.Now().Add(ttl)}
-			c.mu.Unlock()
+			c.store(key, v, ttl)
 		}
 		return v, err
-	})
-	select {
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	case result := <-done:
-		if result.Err != nil {
-			return zero, result.Err
-		}
-		return result.Val.(T), nil
 	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		if v, ok := c.lookup(key); ok {
+			return v, nil
+		}
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case result := <-c.group.DoChan(key, fetch):
+			// A shorter-lived caller may have owned the shared HTTP request.
+			if result.Err == errLoadCanceled {
+				continue
+			}
+			if result.Err != nil {
+				return zero, result.Err
+			}
+			return result.Val.(T), nil
+		}
+	}
+}
+
+func (c *cache[T]) store(key string, v T, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		c.items = make(map[string]entry[T])
+	}
+	if _, replacing := c.items[key]; !replacing && len(c.items) >= 128 {
+		var oldest string
+		for k, item := range c.items {
+			if oldest == "" || item.expires.Before(c.items[oldest].expires) {
+				oldest = k
+			}
+		}
+		delete(c.items, oldest)
+	}
+	c.items[key] = entry[T]{v, time.Now().Add(ttl)}
 }
 
 func (c *Client) ttl() time.Duration {
