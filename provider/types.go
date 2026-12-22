@@ -62,7 +62,16 @@ type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage,omitempty"`
 }
 
+// CustomTool adapts a Responses custom tool to normal tool arguments.
+// A nil adapter passes the raw input through unchanged.
+type CustomTool struct {
+	Format      map[string]any
+	EncodeInput func(arguments string) string
+	DecodeInput func(input string) string
+}
+
 type ToolDef struct {
+	Custom   *CustomTool `json:"-"`
 	Type     string      `json:"type"`
 	Function FunctionDef `json:"function"`
 }

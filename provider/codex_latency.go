@@ -76,7 +76,7 @@ func (l *codexLatency) observe(kind string, received time.Time) {
 	switch kind {
 	case "response.created":
 		l.duration("created_ms", l.start, received)
-	case "response.output_text.delta", "response.refusal.delta", "response.function_call_arguments.delta",
+	case "response.output_text.delta", "response.refusal.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
 		"response.reasoning.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		if l.firstDelta.IsZero() {
 			l.firstDelta = received

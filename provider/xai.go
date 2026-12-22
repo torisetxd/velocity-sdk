@@ -60,6 +60,7 @@ func (p *xaiProvider) StreamChat(ctx context.Context, req ChatRequest) (ChatStre
 		nil,
 		xaiResponsesOutputKey,
 		nil,
+		req.Tools,
 	)
 }
 

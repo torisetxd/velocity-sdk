@@ -93,6 +93,7 @@ func (p *copilotResponsesProvider) StreamChat(ctx context.Context, req ChatReque
 		extraHeaders,
 		"",
 		nil,
+		req.Tools,
 	)
 }
 

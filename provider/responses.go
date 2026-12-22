@@ -81,14 +81,16 @@ type responsesRequest struct {
 }
 
 type responsesToolDef struct {
-	Type        string      `json:"type"`
-	Name        string      `json:"name"`
-	Description string      `json:"description,omitempty"`
-	Parameters  interface{} `json:"parameters,omitempty"`
-	Strict      bool        `json:"strict,omitempty"`
+	Format      map[string]any `json:"format,omitempty"`
+	Type        string         `json:"type"`
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  interface{}    `json:"parameters,omitempty"`
+	Strict      bool           `json:"strict,omitempty"`
 }
 
 type inputItem struct {
+	Input     *string     `json:"input,omitempty"`
 	Role      string      `json:"role,omitempty"`
 	Type      string      `json:"type,omitempty"`
 	ID        string      `json:"id,omitempty"`
@@ -101,7 +103,7 @@ type inputItem struct {
 
 func BuildResponsesBody(req ChatRequest, opts OpenAIRequestOptions) ([]byte, error) {
 	messages, mergedExtra := effortConfiguration(req.Messages, req.Model, "responses", MergeMaps(opts.ProviderExtraBody, opts.RequestExtraBody), opts.ProviderExtraBody)
-	input := convertMessagesToResponseInput(messages, opts.ResponsesOutputMetaKey)
+	input := convertMessagesToResponseInput(messages, opts.ResponsesOutputMetaKey, req.Tools)
 	tools := convertToolsToResponsesFormat(req.Tools)
 
 	payload := responsesRequest{
@@ -151,12 +153,27 @@ func convertToolsToResponsesFormat(tools []ToolDef) []responsesToolDef {
 			Description: tool.Function.Description,
 			Parameters:  tool.Function.Parameters,
 		}
+		if tool.Custom != nil {
+			rt.Type, rt.Parameters, rt.Format = "custom", nil, tool.Custom.Format
+		}
 		result = append(result, rt)
 	}
 	return result
 }
 
-func convertMessagesToResponseInput(messages []ChatMessage, outputMetaKey string) []any {
+func customTools(tools []ToolDef) map[string]*CustomTool {
+	result := make(map[string]*CustomTool)
+	for _, tool := range tools {
+		if tool.Custom != nil {
+			result[tool.Function.Name] = tool.Custom
+		}
+	}
+	return result
+}
+
+func convertMessagesToResponseInput(messages []ChatMessage, outputMetaKey string, tools []ToolDef) []any {
+	custom := customTools(tools)
+	customCalls := make(map[string]bool)
 	items := make([]any, 0, len(messages))
 
 	for _, msg := range messages {
@@ -184,6 +201,14 @@ func convertMessagesToResponseInput(messages []ChatMessage, outputMetaKey string
 			})
 		case "assistant":
 			if output := responseOutputItems(msg.ProviderMeta, outputMetaKey); len(output) > 0 {
+				for _, value := range output {
+					item, _ := value.(map[string]any)
+					if item["type"] == "custom_tool_call" {
+						if id, ok := item["call_id"].(string); ok {
+							customCalls[id] = true
+						}
+					}
+				}
 				items = append(items, output...)
 				continue
 			}
@@ -199,6 +224,15 @@ func convertMessagesToResponseInput(messages []ChatMessage, outputMetaKey string
 				if callID == "" {
 					callID = "call_" + generateShortID()
 				}
+				if spec := custom[toolCall.Function.Name]; spec != nil {
+					input := toolCall.Function.Arguments
+					if spec.EncodeInput != nil {
+						input = spec.EncodeInput(input)
+					}
+					customCalls[callID] = true
+					items = append(items, inputItem{Type: "custom_tool_call", CallID: callID, Name: toolCall.Function.Name, Input: &input})
+					continue
+				}
 				items = append(items, inputItem{
 					Type:      "function_call",
 					CallID:    callID,
@@ -211,8 +245,12 @@ func convertMessagesToResponseInput(messages []ChatMessage, outputMetaKey string
 			if callID == "" {
 				callID = "call_" + generateShortID()
 			}
+			kind := "function_call_output"
+			if customCalls[callID] {
+				kind = "custom_tool_call_output"
+			}
 			items = append(items, inputItem{
-				Type:   "function_call_output",
+				Type:   kind,
 				CallID: callID,
 				Output: normalizeToolOutput(msg.Content),
 			})
@@ -436,6 +474,7 @@ type responsesStream struct {
 	accessToken       string
 	observer          *responsesObserver
 
+	customTools  map[string]*CustomTool
 	toolCallArgs map[string]string
 	toolCallInfo map[string]struct {
 		Index int
@@ -453,6 +492,7 @@ func streamResponses(
 	extraHeaders map[string]string,
 	outputMetaKey string,
 	observer *responsesObserver,
+	tools []ToolDef,
 ) (ChatStream, error) {
 	endpoint := ProviderEndpoint(apiURL, "responses")
 	streamID := debugtrace.NextID()
@@ -545,6 +585,7 @@ func streamResponses(
 		streamID:      streamID,
 		accessToken:   apiKey,
 		observer:      observer,
+		customTools:   customTools(tools),
 		toolCallArgs:  make(map[string]string),
 		toolCallInfo: make(map[string]struct {
 			Index int
@@ -762,6 +803,15 @@ func (s *responsesStream) parseEvent(payload string, received time.Time) *Stream
 	case "response.output_text.done":
 		return nil
 
+	case "response.custom_tool_call_input.done":
+		var input struct {
+			ItemID string `json:"item_id"`
+			Input  string `json:"input"`
+		}
+		if json.Unmarshal([]byte(payload), &input) != nil {
+			return nil
+		}
+		return s.finishToolCall(input.ItemID, input.Input, true)
 	case "response.function_call_arguments.delta":
 		return s.parseFunctionCallArgsDelta(payload)
 	case "response.function_call_arguments.done":
@@ -834,7 +884,7 @@ func (s *responsesStream) parseOutputItemAdded(payload string) *StreamEvent {
 		return nil
 	}
 
-	if raw.Item.Type == "function_call" {
+	if raw.Item.Type == "function_call" || raw.Item.Type == "custom_tool_call" {
 		s.toolCallInfo[raw.Item.ID] = struct {
 			Index int
 			Name  string
@@ -861,6 +911,14 @@ func (s *responsesStream) parseOutputItemDone(payload string) *StreamEvent {
 	}
 
 	event := &StreamEvent{}
+	if raw.Item["type"] == "custom_tool_call" && raw.Item["status"] != "incomplete" {
+		id, _ := raw.Item["id"].(string)
+		if input, ok := raw.Item["input"].(string); ok {
+			if call := s.finishToolCall(id, input, true); call != nil {
+				event = call
+			}
+		}
+	}
 	if itemType, _ := raw.Item["type"].(string); itemType == "reasoning" {
 		if s.reasoningStreamed {
 			return s.outputMetadataEvent(event)
@@ -889,7 +947,7 @@ func (s *responsesStream) outputMetadataEvent(event *StreamEvent) *StreamEvent {
 	if s.outputMetaKey != "" && len(s.outputItems) > 0 {
 		event.ProviderMeta = map[string]any{s.outputMetaKey: CopyReasoningDetails(s.outputItems)}
 	}
-	if event.Reasoning != "" || len(event.ProviderMeta) > 0 {
+	if len(event.ToolCallDeltas) > 0 || event.Reasoning != "" || len(event.ProviderMeta) > 0 {
 		return event
 	}
 	return nil
@@ -927,17 +985,28 @@ func (s *responsesStream) parseFunctionCallArgsDone(payload string) *StreamEvent
 		delete(s.toolCallArgs, raw.ItemID)
 	}
 
-	info, ok := s.toolCallInfo[raw.ItemID]
+	return s.finishToolCall(raw.ItemID, args, false)
+}
+
+func (s *responsesStream) finishToolCall(id, args string, custom bool) *StreamEvent {
+	info, ok := s.toolCallInfo[id]
 	if !ok {
 		return nil
 	}
-	delete(s.toolCallInfo, raw.ItemID)
+	delete(s.toolCallInfo, id)
+	kind := "function"
+	if custom {
+		kind = "custom"
+		if spec := s.customTools[info.Name]; spec != nil && spec.DecodeInput != nil {
+			args = spec.DecodeInput(args)
+		}
+	}
 
 	return &StreamEvent{
 		ToolCallDeltas: []ToolCallDelta{{
 			Index:             info.Index,
 			ID:                info.ID,
-			Type:              "function",
+			Type:              kind,
 			FunctionName:      info.Name,
 			FunctionArguments: args,
 		}},
@@ -1015,5 +1084,6 @@ func (p *responsesProvider) StreamChat(ctx context.Context, req ChatRequest) (Ch
 		nil,
 		"",
 		nil,
+		req.Tools,
 	)
 }

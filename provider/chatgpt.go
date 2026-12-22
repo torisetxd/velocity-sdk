@@ -124,7 +124,7 @@ func (p *chatgptProvider) StreamChat(ctx context.Context, req ChatRequest) (Chat
 		addCodexHeaders(headers, token)
 		addCodexRouting(headers, payload, req, p.inner.apiURL == DefaultCodexURL)
 	}
-	stream, err := streamResponses(ctx, p.inner.httpClient, p.inner.apiURL, token, body, headers, chatGPTResponsesOutputKey, observer)
+	stream, err := streamResponses(ctx, p.inner.httpClient, p.inner.apiURL, token, body, headers, chatGPTResponsesOutputKey, observer, req.Tools)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func enableChatGPTStatelessReasoningPersistence(body []byte) (map[string]any, er
 			if item["role"] == "system" {
 				item["role"] = "developer"
 			}
-			if item["type"] == "function_call" && item["namespace"] == nil {
+			if (item["type"] == "function_call" || item["type"] == "custom_tool_call") && item["namespace"] == nil {
 				item["namespace"] = "functions"
 			}
 		}
