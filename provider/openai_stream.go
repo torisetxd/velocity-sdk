@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -566,6 +567,8 @@ func (e *ServerError) Error() string {
 	return e.Message
 }
 
+var peerInternalStreamError = regexp.MustCompile(`stream error: stream ID [0-9]+; INTERNAL_ERROR; received from peer$`)
+
 func IsServerError(err error) (*ServerError, bool) {
 	if err == nil {
 		return nil, false
@@ -573,6 +576,9 @@ func IsServerError(err error) (*ServerError, bool) {
 	var se *ServerError
 	if errors.As(err, &se) {
 		return se, true
+	}
+	if msg := err.Error(); peerInternalStreamError.MatchString(msg) {
+		return &ServerError{StatusCode: http.StatusInternalServerError, Message: msg}, true
 	}
 	return nil, false
 }
