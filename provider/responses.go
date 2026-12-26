@@ -638,6 +638,9 @@ func (s *responsesStream) Close() error {
 
 func (s *responsesStream) Recv() (StreamEvent, error) {
 	for {
+		if s.completed {
+			return s.handleFinalEvent()
+		}
 		payload, err := s.readSSEPayload()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
