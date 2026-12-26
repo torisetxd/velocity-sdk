@@ -127,6 +127,7 @@ func (p *openRouterProvider) FetchUsage(ctx context.Context) (UsageInfo, error) 
 	}
 	var result struct {
 		Data *struct {
+			Limit          *float64 `json:"limit"`
 			LimitRemaining *float64 `json:"limit_remaining"`
 			LimitReset     string   `json:"limit_reset"`
 			UsageDaily     float64  `json:"usage_daily"`
@@ -145,8 +146,13 @@ func (p *openRouterProvider) FetchUsage(ctx context.Context) (UsageInfo, error) 
 		remaining := *data.LimitRemaining
 		info.Credits = &remaining
 		info.CreditsLabel = "key cap left"
-		if remaining <= 0 {
-			info.Resets = []UsageWindowReset{{Window: "Key limit", UsedPercent: 100, ResetAt: openRouterResetAt(data.LimitReset)}}
+		if remaining <= 0 || (data.Limit != nil && *data.Limit > 0) {
+			used := 100
+			if remaining > 0 {
+				// Reserve 100% for actual exhaustion, not a rounded fraction.
+				used = min(99, max(0, int(100*(*data.Limit-remaining) / *data.Limit)))
+			}
+			info.Resets = []UsageWindowReset{{Window: "Key limit", UsedPercent: used, ResetAt: openRouterResetAt(data.LimitReset)}}
 		}
 	}
 	if balance, err := p.fetchOpenRouterBalance(ctx, token); err == nil {
