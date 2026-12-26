@@ -530,7 +530,7 @@ func streamResponses(
 	if observer != nil && observer.latency != nil {
 		httpReq = observer.latency.trace(httpReq)
 	}
-	resp, err := httpClient.Do(httpReq)
+	resp, err := doStreamRequest(httpClient, httpReq)
 	if err != nil {
 		debugtrace.Log("provider.request_error", map[string]any{
 			"protocol":  "responses",

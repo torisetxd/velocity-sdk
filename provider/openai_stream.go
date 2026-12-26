@@ -104,7 +104,7 @@ func streamChatCompletions(
 		}
 	}
 
-	resp, err := httpClient.Do(httpReq)
+	resp, err := doStreamRequest(httpClient, httpReq)
 	if err != nil {
 		debugtrace.Log("provider.request_error", map[string]any{
 			"protocol":  "chat_completions",
