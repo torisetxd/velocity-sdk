@@ -755,6 +755,14 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 	defer func() { progress.finish(r) }()
 	lastSeenDeltaIndex := -1
 	streamInterrupted := false
+	empty := 0
+	resetEmpty := func() {
+		if empty != 0 {
+			empty = 0
+			r.Observer.OnEmptyReasoning(0)
+		}
+	}
+	defer resetEmpty()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -775,6 +783,13 @@ func (r Runner) runSingleTurnAttempt(ctx context.Context, req provider.ChatReque
 				break
 			}
 			return singleTurnResult{}, retrySafe, recvErr
+		}
+
+		if ev.EmptyReasoning && r.Observer.OnEmptyReasoning != nil {
+			empty++
+			r.Observer.OnEmptyReasoning(empty)
+		} else {
+			resetEmpty()
 		}
 
 		clock.observe(ev.Reasoning != "", ev.Content != "" || len(ev.ToolCallDeltas) > 0 || ev.ACPTool != nil)

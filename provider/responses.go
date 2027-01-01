@@ -922,21 +922,18 @@ func (s *responsesStream) parseOutputItemDone(payload string) *StreamEvent {
 			}
 		}
 	}
-	if itemType, _ := raw.Item["type"].(string); itemType == "reasoning" {
-		if s.reasoningStreamed {
-			return s.outputMetadataEvent(event)
+	if raw.Item["type"] == "reasoning" {
+		text := reasoningValueText(raw.Item["summary"])
+		if text == "" {
+			text = reasoningValueText(raw.Item["content"])
 		}
-		if summary, ok := raw.Item["summary"]; ok {
-			if encoded, err := json.Marshal(summary); err == nil {
-				event.Reasoning = parseReasoning(encoded)
-			}
+		if text == "" {
+			// Keep the item for response.completed, but don't copy the entire
+			// replay history for every item in a reasoning-only stream.
+			return &StreamEvent{EmptyReasoning: true}
 		}
-		if event.Reasoning == "" {
-			if content, ok := raw.Item["content"]; ok {
-				if encoded, err := json.Marshal(content); err == nil {
-					event.Reasoning = parseReasoning(encoded)
-				}
-			}
+		if !s.reasoningStreamed {
+			event.Reasoning = text
 		}
 	}
 

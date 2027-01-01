@@ -83,6 +83,7 @@ type FunctionDef struct {
 }
 
 type StreamEvent struct {
+	EmptyReasoning   bool
 	ACPTool          *ACPToolCall
 	Role             string
 	Content          string

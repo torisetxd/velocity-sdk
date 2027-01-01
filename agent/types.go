@@ -82,6 +82,9 @@ type ToolOutput struct {
 type Observer struct {
 	OnRetry          func(RetryStatus)
 	OnAssistantDelta func(Delta)
+	// OnEmptyReasoning reports consecutive reasoning items without visible
+	// text, and zero when another event or the end of the stream breaks the run.
+	OnEmptyReasoning func(consecutive int)
 	OnToolCall       func(ToolCall)
 	OnToolCallDelta  func(provider.ToolCallDelta)
 	OnToolOutput     func(ToolOutput)
