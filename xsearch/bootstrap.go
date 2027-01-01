@@ -1,12 +1,14 @@
 package xsearch
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
 	"strings"
 
+	"golang.org/x/net/html"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -21,6 +23,7 @@ const (
 type webSession struct {
 	bearer, guest string
 	profile       operation
+	imports       map[string]string
 	routes        map[string]string
 	operations    cache[operation]
 }
@@ -31,6 +34,7 @@ type operation struct {
 }
 
 var (
+	assetPath     = regexp.MustCompile(`^(?:assets/)?[\w-][\w.-]*\.js$`)
 	entryScript   = regexp.MustCompile(`entry-client-logged-out-[\w-]+\.js`)
 	startupScript = regexp.MustCompile(`assets/startup-\w+\.js`)
 	routesScript  = regexp.MustCompile(`assets/startup-dynamic-[\w-]+\.js`)
@@ -53,7 +57,7 @@ func parseOperation(js []byte, name string) (operation, error) {
 func routeModules(js string) map[string]string {
 	modules := make(map[string]string)
 	// X declares a component import and a loader import immediately before each route.
-	for name, route := range map[string]string{timelineQuery: "/$username/_profile/", searchQuery: "/search"} {
+	for name, route := range map[string]string{profileQuery: "/$username/_profile", timelineQuery: "/$username/_profile/", searchQuery: "/search"} {
 		before, _, ok := strings.Cut(js, "(`"+route+"`)")
 		if !ok {
 			continue
@@ -75,8 +79,37 @@ func routeModules(js string) map[string]string {
 	return modules
 }
 
-func (c *Client) asset(ctx context.Context, path string) ([]byte, error) {
-	if path == "" {
+// X rewrites content-hashed module URLs through an inline browser import map.
+func assetImports(page []byte) map[string]string {
+	z := html.NewTokenizer(bytes.NewReader(page))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return nil
+		case html.StartTagToken:
+			tag := z.Token()
+			if tag.Data != "script" {
+				continue
+			}
+			for _, attr := range tag.Attr {
+				if attr.Key != "type" || attr.Val != "importmap" {
+					continue
+				}
+				var m struct{ Imports map[string]string }
+				if z.Next() == html.TextToken && json.Unmarshal(z.Text(), &m) == nil {
+					return m.Imports
+				}
+				return nil
+			}
+		}
+	}
+}
+
+func (c *Client) asset(ctx context.Context, session *webSession, path string) ([]byte, error) {
+	if mapped, ok := session.imports[webAssets+path]; ok {
+		path = strings.TrimPrefix(mapped, webAssets)
+	}
+	if !assetPath.MatchString(path) {
 		return nil, errWebClient
 	}
 	return c.request(ctx, http.MethodGet, webAssets+path, nil)
@@ -87,14 +120,14 @@ func (c *Client) bootstrap(ctx context.Context) (*webSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry, err := c.asset(ctx, string(entryScript.Find(page)))
+	session := &webSession{imports: assetImports(page)}
+	entry, err := c.asset(ctx, session, string(entryScript.Find(page)))
 	if err != nil {
 		return nil, err
 	}
-	session := new(webSession)
 	group, ctx := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		js, err := c.asset(ctx, string(routesScript.Find(entry)))
+		js, err := c.asset(ctx, session, string(routesScript.Find(entry)))
 		if err != nil {
 			return err
 		}
@@ -102,7 +135,7 @@ func (c *Client) bootstrap(ctx context.Context) (*webSession, error) {
 		return nil
 	})
 	group.Go(func() error {
-		js, err := c.asset(ctx, string(startupScript.Find(entry)))
+		js, err := c.asset(ctx, session, string(startupScript.Find(entry)))
 		if err != nil {
 			return err
 		}
@@ -111,9 +144,10 @@ func (c *Client) bootstrap(ctx context.Context) (*webSession, error) {
 			return errWebClient
 		}
 		session.bearer = string(match[1])
-		session.profile, err = parseOperation(js, profileQuery)
-		if err != nil || c.signedIn() {
-			return err
+		// Older builds included the profile query directly in startup.
+		session.profile, _ = parseOperation(js, profileQuery)
+		if c.signedIn() {
+			return nil
 		}
 		raw, err := c.request(ctx, http.MethodPost, "https://api.x.com/1.1/guest/activate.json", session)
 		if err != nil {
@@ -135,14 +169,14 @@ func (c *Client) bootstrap(ctx context.Context) (*webSession, error) {
 }
 
 func (c *Client) operation(ctx context.Context, session *webSession, name string) (operation, error) {
-	if name == profileQuery {
+	if name == profileQuery && session.profile.id != "" {
 		return session.profile, nil
 	}
 	path := session.routes[name]
 	if path == "" {
 		return operation{}, errWebClient
 	}
-	js, err := c.asset(ctx, "assets/"+path)
+	js, err := c.asset(ctx, session, "assets/"+path)
 	if err != nil {
 		return operation{}, err
 	}
@@ -153,7 +187,7 @@ func (c *Client) operation(ctx context.Context, session *webSession, name string
 	if len(imports) == 0 {
 		return operation{}, errWebClient
 	}
-	js, err = c.asset(ctx, "assets/"+string(imports[len(imports)-1][1]))
+	js, err = c.asset(ctx, session, "assets/"+string(imports[len(imports)-1][1]))
 	if err != nil {
 		return operation{}, err
 	}

@@ -187,15 +187,31 @@ func (c *Client) request(ctx context.Context, method, target string, session *we
 	return body, nil
 }
 
-func (c *Client) prepare(ctx context.Context, name string) (*webSession, operation, error) {
-	session, err := c.sessions.get(ctx, "web", 2*time.Hour, func() (*webSession, error) { return c.bootstrap(ctx) })
-	if err != nil {
-		return nil, operation{}, err
+func (c *Client) discardSession(session *webSession) {
+	c.sessions.mu.Lock()
+	defer c.sessions.mu.Unlock()
+	if c.sessions.items["web"].value == session {
+		delete(c.sessions.items, "web")
 	}
-	op, err := session.operations.get(ctx, name, 2*time.Hour, func() (operation, error) {
-		return c.operation(ctx, session, name)
-	})
-	return session, op, err
+}
+
+func (c *Client) prepare(ctx context.Context, name string) (*webSession, operation, error) {
+	// A deployment can retire lazy modules before the cached import map expires.
+	cached, _ := c.sessions.lookup("web")
+	for {
+		session, err := c.sessions.get(ctx, "web", 2*time.Hour, func() (*webSession, error) { return c.bootstrap(ctx) })
+		if err != nil {
+			return nil, operation{}, err
+		}
+		op, err := session.operations.get(ctx, name, 2*time.Hour, func() (operation, error) {
+			return c.operation(ctx, session, name)
+		})
+		if err != errWebClient || session != cached {
+			return session, op, err
+		}
+		c.discardSession(session)
+		cached = nil
+	}
 }
 
 type queryData struct {
@@ -222,11 +238,7 @@ func (c *Client) query(ctx context.Context, name string, vars map[string]any) (*
 	raw, err := c.request(ctx, http.MethodGet, target, session)
 	if err != nil {
 		if err == errWebClient || (err == ErrAuthRequired && !c.signedIn()) {
-			c.sessions.mu.Lock()
-			if c.sessions.items["web"].value == session {
-				delete(c.sessions.items, "web")
-			}
-			c.sessions.mu.Unlock()
+			c.discardSession(session)
 		}
 		return nil, err
 	}
