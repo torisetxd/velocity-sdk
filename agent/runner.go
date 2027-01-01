@@ -477,7 +477,7 @@ func (r Runner) run(ctx context.Context, sess Session) (result TurnResult, runEr
 				continue
 			}
 			if compact.running() && (r.AutoCompressFn == nil || r.AutoCompressFn().Enabled) {
-				merge(true)
+				merge(!r.BackgroundCompression)
 			}
 			return TurnResult{
 				History:          history,
