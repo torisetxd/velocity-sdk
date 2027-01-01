@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -52,6 +53,8 @@ func IsTurnInterrupted(ctx context.Context) bool {
 	return state.interrupted.Load()
 }
 
+var responsesOutputKey = regexp.MustCompile(`_responses_output(_v[0-9]+)?$`)
+
 func sanitizeInterruptedTurn(res singleTurnResult, streamEndedCleanly bool) singleTurnResult {
 	if streamEndedCleanly {
 		return res
@@ -70,7 +73,7 @@ func sanitizeInterruptedTurn(res singleTurnResult, streamEndedCleanly bool) sing
 	if len(res.providerMeta) > 0 {
 		cleaned := make(map[string]any, len(res.providerMeta))
 		for k, v := range res.providerMeta {
-			if strings.HasSuffix(k, "_responses_output") {
+			if responsesOutputKey.MatchString(k) {
 				continue
 			}
 			cleaned[k] = v
