@@ -20,6 +20,7 @@ const (
 	TypeCrof             = "crof"
 	TypeZen              = "zen"
 	TypeCline            = "cline"
+	TypeNexus            = "nexus"
 	TypeKimi             = "kimi"
 	TypeMistral          = "mistral"
 	TypeQwenTokenPlan    = "qwen-token-plan"
@@ -36,6 +37,7 @@ const (
 	DefaultCrofURL             = "https://crof.ai/v1/chat/completions"
 	DefaultZenURL              = "https://opencode.ai/zen/v1/chat/completions"
 	DefaultClineURL            = "https://api.cline.bot/api/v1/chat/completions"
+	DefaultNexusURL            = provider.DefaultNexusURL
 	DefaultKimiURL             = "https://api.kimi.com/coding/v1/chat/completions"
 	DefaultMistralURL          = provider.DefaultMistralChatURL
 	DefaultQwenTokenPlanURL    = provider.DefaultQwenTokenPlanURL
@@ -120,6 +122,8 @@ func DefaultURLForType(providerType string) string {
 		return DefaultZenURL
 	case TypeCline:
 		return DefaultClineURL
+	case TypeNexus:
+		return DefaultNexusURL
 	case TypeKimi:
 		return DefaultKimiURL
 	case TypeMistral:
@@ -205,6 +209,9 @@ func registerBuiltins(registry *Registry) {
 		}
 		return provider.NewClineProvider(config.APIURL, config.APIKey, config.ExtraBody, config.ReasoningField), nil
 	})
+	mustRegister(registry, TypeNexus, func(config Config) (Client, error) {
+		return provider.NewNexusProvider(config.APIURL, config.APIKey, config.ExtraBody, config.ReasoningField)
+	}, "fireworks-nexus")
 	mustRegister(registry, TypeKimi, func(config Config) (Client, error) {
 		if config.APIURL == "" {
 			config.APIURL = DefaultKimiURL
